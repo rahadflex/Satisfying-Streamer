@@ -18,7 +18,7 @@
   "build": {
     "appId": "com.satisfying.streamer",
     "productName": "Satisfying Streamer",
-    "files": ["main.js", "page-preload.js", "ui-preload.js", "index.html", "harmonic_50_simulations.html", "package.json"],
+    "files": ["main.js", "youtube.js", "page-preload.js", "ui-preload.js", "index.html", "harmonic_50_simulations.html", "package.json"],
     "asarUnpack": ["node_modules/ffmpeg-static/**"],
     "win": { "target": "portable" },
     "portable": { "artifactName": "SatisfyingStreamer.exe" }

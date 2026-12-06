@@ -1,51 +1,320 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
 <title>Satisfying Streamer</title>
 <style>
-  body{margin:0;padding:20px;background:#10121c;color:#eee;font:14px system-ui,sans-serif}
-  h1{font-size:20px;margin:0 0 14px}
-  label{display:block;margin:12px 0 4px;color:#aab}
-  input[type=password],input[type=text],input[type=number],select{width:100%;padding:8px;border-radius:6px;border:1px solid #334;background:#1a1d2c;color:#fff;box-sizing:border-box}
-  .row{display:flex;gap:10px}.row>div{flex:1}
-  .btns{display:flex;gap:10px;margin:18px 0}
-  button{flex:1;padding:11px;border:0;border-radius:8px;font-size:14px;cursor:pointer;color:#fff}
+  body{margin:0;padding:18px 22px 40px;background:#10121c;color:#eee;font:14px system-ui,sans-serif}
+  h1{font-size:20px;margin:0 0 6px}
+  h2{font-size:15px;margin:24px 0 6px;color:#9db4ff}
+  label{display:block;margin:10px 0 4px;color:#aab}
+  input[type=password],input[type=text],input[type=number],select,textarea{width:100%;padding:8px;border-radius:6px;border:1px solid #334;background:#1a1d2c;color:#fff;box-sizing:border-box;font:inherit}
+  select[size]{padding:4px}
+  textarea{resize:vertical}
+  .row{display:flex;gap:10px;align-items:flex-end}.row>div{flex:1}
+  .btns{display:flex;gap:10px;margin:16px 0 10px}
+  button{padding:9px 12px;border:0;border-radius:8px;font-size:13px;cursor:pointer;color:#fff;background:#333}
+  .btns button{flex:1;font-size:14px;padding:11px}
   #live{background:#e0245e}#test{background:#3b5bdb}#stop{background:#555}
+  .go{background:#2b8a3e}
   button:disabled{opacity:.4;cursor:default}
-  #status{padding:8px 12px;border-radius:6px;background:#1a1d2c;margin-bottom:8px}
-  #log{width:100%;height:230px;background:#0a0b12;color:#9fe;border:1px solid #334;border-radius:6px;padding:8px;box-sizing:border-box;font:12px Consolas,monospace;resize:none}
-  .chk{display:flex;gap:8px;align-items:center;margin-top:14px;color:#ccd}
+  #status{padding:8px 12px;border-radius:6px;background:#1a1d2c;display:flex;justify-content:space-between}
+  #prevbox{margin-top:8px;display:flex;gap:12px;align-items:center}
+  #prev{width:240px;height:135px;background:#000;border-radius:6px;object-fit:contain}
+  #now,#viewers{color:#aab;font-size:12px;margin-bottom:4px}
+  #log,#chat{width:100%;background:#0a0b12;color:#9fe;border:1px solid #334;border-radius:6px;padding:8px;box-sizing:border-box;font:12px Consolas,monospace;resize:none}
+  #log{height:150px}#chat{height:130px;color:#ddd}
+  .chk{display:flex;gap:8px;align-items:center;margin-top:12px;color:#ccd}
+  .small{color:#889;font-size:12px;margin-top:4px}
+  .tabs{display:flex;gap:6px;margin:10px 0 0}
+  .tab{background:#222;flex:1}.tab.on{background:#3b5bdb}
+  details{background:#161927;border:1px solid #2a2f45;border-radius:8px;padding:8px 12px;margin:8px 0}
+  summary{cursor:pointer;color:#9db4ff}
+  ol{margin:8px 0 4px 18px;padding:0;color:#ccd;line-height:1.5}
+  .copy{margin-top:4px;padding:6px 10px;font-size:12px}
+  .hide{display:none}
 </style></head><body>
 <h1>Satisfying Streamer</h1>
-<label>YouTube stream key</label>
-<div class="row"><div style="flex:4"><input type="password" id="key" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx"></div>
-<div><button id="show" style="background:#333;padding:8px">Show</button></div></div>
+
+<h2>1. Pages</h2>
+<select id="files" size="4" multiple></select>
+<div class="row" style="margin-top:6px">
+  <button id="add">Add HTML files</button><button id="remove">Remove selected</button><button id="clear">Clear</button>
+</div>
+<div class="small">Drag and drop .html files here too. Empty list = the built-in page. Live uses all pages; videos and Shorts use the highlighted page (or the first).</div>
+<div id="switchRow" class="row hide">
+  <div><label>Switch to the next page every (minutes)</label><input type="number" id="switchMin" value="30" min="1"></div>
+</div>
+<div class="small hide" id="switchNote">Each switch makes a short reconnect (a few seconds) on YouTube.</div>
+
+<h2>2. YouTube account</h2>
+<details>
+  <summary>One-time setup (about 5 steps)</summary>
+  <ol>
+    <li>Open <b>console.cloud.google.com</b> and create a new project.</li>
+    <li>Go to <b>APIs &amp; Services → Library</b>, search <b>YouTube Data API v3</b> and press <b>Enable</b>.</li>
+    <li>Go to <b>OAuth consent screen</b> (Google Auth Platform): choose <b>External</b>, fill the app name and your email. Add your own Google account as a <b>Test user</b>. (Press <b>Publish app</b> if you do not want to log in again every 7 days.)</li>
+    <li>Go to <b>Credentials → Create credentials → OAuth client ID</b>, type <b>Desktop app</b>, then Create.</li>
+    <li>Copy the <b>Client ID</b> and <b>Client secret</b> into the boxes below and press <b>Log in to YouTube</b>.</li>
+  </ol>
+  <div class="small">Your channel must have live streaming enabled in YouTube Studio.</div>
+</details>
 <div class="row">
+  <div><label>Client ID</label><input type="text" id="cid"></div>
+  <div><label>Client secret</label><input type="password" id="csec"></div>
+</div>
+<div class="row" style="margin-top:8px">
+  <button id="ylogin" class="go">Log in to YouTube</button><button id="ylogout">Log out</button>
+  <div class="small" id="yst" style="flex:3">Not logged in.</div>
+</div>
+
+<h2>3. Go live</h2>
+<div class="row">
+  <div><label>How to connect</label><select id="smode"><option value="auto">Automatic (YouTube account)</option><option value="manual">Manual stream key</option></select></div>
+  <div><label>Live privacy</label><select id="privacy"><option value="public">Public</option><option value="unlisted">Unlisted</option><option value="private">Private</option></select></div>
+</div>
+<div id="keyRow"><label>YouTube stream key</label>
+<div class="row"><div style="flex:4"><input type="password" id="key" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx"></div>
+<div><button id="show" style="width:100%">Show</button></div></div></div>
+<div class="row">
+  <div><label>Run live for (hours)</label><input type="number" id="hours" value="8" min="0.1" step="0.5"></div>
   <div><label>Quality</label><select id="res"><option value="720">720p</option><option value="1080">1080p</option></select></div>
   <div><label>Bitrate (kbps)</label><input type="number" id="bitrate" value="4500"></div>
 </div>
-<div class="chk"><input type="checkbox" id="auto"><span>Start streaming automatically when this app opens</span></div>
+<label>Message to post in the live chat when the live starts</label>
+<textarea id="postmsg" rows="2"></textarea>
+<div class="small">YouTube does not let apps pin it. Pin it yourself in Studio with one tap.</div>
+<div class="chk"><input type="checkbox" id="pub" checked><span>Make the recording public when the live ends</span></div>
+<div class="chk"><input type="checkbox" id="auto"><span>Start the live automatically when this app opens</span></div>
+
 <div class="btns">
   <button id="test">Test (30 sec video)</button>
   <button id="live">Go Live</button>
   <button id="stop" disabled>Stop</button>
 </div>
-<div id="status">Ready</div>
+<div id="status"><span id="st">Ready</span><span id="count"></span></div>
+<div id="prevbox"><img id="prev" alt=""><div><div id="now"></div><div id="viewers"></div></div></div>
+<label>Live chat</label>
+<textarea id="chat" readonly></textarea>
+<div class="row" style="margin-top:6px"><div style="flex:5"><input type="text" id="chatmsg" placeholder="Write a chat message..." maxlength="200"></div><div><button id="chatsend" style="width:100%">Send</button></div></div>
+
+<h2>4. Title, description and tags</h2>
+<div class="small">Made automatically. You can edit them. Each tab is used by its own action.</div>
+<div class="tabs"><button class="tab on" data-k="live">Live</button><button class="tab" data-k="video">Video</button><button class="tab" data-k="short">Short</button></div>
+<label>Title</label><textarea id="title" rows="2"></textarea>
+<button class="copy" data-t="title">Copy title</button>
+<label>Description</label><textarea id="desc" rows="7"></textarea>
+<button class="copy" data-t="desc">Copy description</button>
+<label>Tags</label><textarea id="tags" rows="3"></textarea>
+<button class="copy" data-t="tags">Copy tags</button>
+<div class="row" style="margin-top:10px">
+  <button id="regen">New version</button><button id="studio">Open YouTube Studio</button>
+</div>
+
+<h2>5. Make a video or a Short</h2>
+<div class="small">Records the highlighted page in real time and saves an MP4 in Videos\Satisfying Streamer.</div>
+<div class="row">
+  <div><label>Video length (minutes)</label><input type="number" id="vmin" value="8" min="0.5" step="0.5"></div>
+  <div><label>Short length (seconds, max 180)</label><input type="number" id="ssec" value="30" min="5" max="180"></div>
+</div>
+<div class="chk"><input type="checkbox" id="upload" checked><span>Upload to YouTube when finished</span></div>
+<div class="row">
+  <div><label>Upload privacy</label><select id="uprivacy"><option value="public">Public</option><option value="unlisted">Unlisted</option><option value="private">Private</option></select></div>
+</div>
+<div class="small">New apps are forced to Private by YouTube until Google reviews them. The log tells you if that happened.</div>
+<div class="btns">
+  <button id="mkvideo" class="go">Make 1080p video</button>
+  <button id="mkshort" class="go">Make vertical Short</button>
+</div>
+
+<h2>Log</h2>
 <textarea id="log" readonly></textarea>
+
 <script>
 const $ = id => document.getElementById(id);
-const cfg = () => ({ key: $('key').value, res: $('res').value, fps: 30, bitrate: +$('bitrate').value || 4500, autostart: $('auto').checked });
-api.getSettings().then(s => { $('key').value = s.key; $('res').value = s.res; $('bitrate').value = s.bitrate; $('auto').checked = s.autostart; });
+const pick = a => a[Math.floor(Math.random() * a.length)];
+let files = [];
+let endsAt = null;
+let tab = 'live';
+const meta = { live: {}, video: {}, short: {} };
+const edited = { live: false, video: false, short: false };
+
+/* ---------- file list ---------- */
+function renderFiles() {
+  const s = $('files');
+  s.innerHTML = '';
+  files.forEach(f => { const o = document.createElement('option'); o.value = f; o.textContent = f; s.appendChild(o); });
+  const many = files.length > 1;
+  $('switchRow').classList.toggle('hide', !many);
+  $('switchNote').classList.toggle('hide', !many);
+  regenAll();
+}
+function addFiles(list) {
+  (list || []).forEach(f => { if (/\.html?$/i.test(f) && !files.includes(f)) files.push(f); });
+  renderFiles();
+}
+$('add').onclick = async () => addFiles(await api.pickFiles());
+$('remove').onclick = () => { const sel = [...$('files').selectedOptions].map(o => o.value); files = files.filter(f => !sel.includes(f)); renderFiles(); };
+$('clear').onclick = () => { files = []; renderFiles(); };
+document.addEventListener('dragover', e => e.preventDefault());
+document.addEventListener('drop', e => { e.preventDefault(); addFiles([...e.dataTransfer.files].map(f => api.pathForFile(f))); });
+
+/* ---------- title / description / tags ---------- */
+function pretty(p) {
+  const base = p.split(/[\\/]/).pop().replace(/\.html?$/i, '').replace(/[_-]+/g, ' ').trim();
+  return base.replace(/\b\w/g, c => c.toUpperCase());
+}
+function durText(h) {
+  if (!(h > 0)) h = 1;
+  if (h >= 1) { const n = Math.round(h * 10) / 10; return n + (n === 1 ? ' Hour' : ' Hours'); }
+  return Math.max(1, Math.round(h * 60)) + ' Minutes';
+}
+function nameOf() {
+  return files.length === 1 ? pretty(files[0]) : files.length > 1 ? 'Satisfying Simulations' : 'Harmonic 50 Simulations';
+}
+function buildTags(extra, name) {
+  const base = [...extra, 'satisfying', 'oddly satisfying', 'relaxing', 'relaxing visuals', 'satisfying simulation',
+    'calm', 'ambient', 'sleep', 'study', 'focus', 'no talking', 'asmr', 'soft sounds', name.toLowerCase()];
+  const out = []; let len = 0;
+  for (const t of base) { if (len + t.length + 2 > 480) break; out.push(t); len += t.length + 2; }
+  return out.join(', ');
+}
+function make(kind) {
+  const name = nameOf();
+  let title, desc, extra;
+  if (kind === 'live') {
+    const dur = durText(+$('hours').value);
+    title = pick([
+      name + ' 🔴 ' + dur + ' Live | Relaxing Satisfying Sounds',
+      'Oddly Satisfying ' + name + ' - ' + dur + ' Live Stream (No Talking)',
+      dur + ' of ' + name + ' 🔴 Calm Visuals for Sleep, Study & Focus',
+      'Relaxing ' + name + ' | ' + dur + ' Non-Stop Live'
+    ]);
+    desc = pick([
+      name + ' - a ' + dur.toLowerCase() + ' live stream of calming, satisfying visuals and soft sounds.',
+      'Sit back and unwind with ' + dur.toLowerCase() + ' of ' + name + '. Smooth motion, gentle sounds, no talking.'
+    ]) + '\n\nPerfect for relaxing, sleep, study, focus, background ambience or just unwinding after a long day.\n\n🔴 Live now - like, comment and subscribe if you enjoy it!\n\n#satisfying #relaxing #simulation #asmr #sleep #livestream';
+    extra = ['live stream', 'non stop', 'loop', 'background', dur.toLowerCase() + ' live'];
+  } else if (kind === 'video') {
+    const dur = durText((+$('vmin').value || 8) / 60);
+    title = pick([
+      name + ' | ' + dur + ' of Relaxing Satisfying Visuals',
+      'Oddly Satisfying ' + name + ' - ' + dur + ' (No Talking)',
+      dur + ' of ' + name + ' for Sleep, Study & Focus'
+    ]);
+    desc = name + ' - ' + dur.toLowerCase() + ' of calming, satisfying visuals and soft sounds.\n\nPerfect for relaxing, sleep, study, focus or background ambience.\n\nLike and subscribe if you enjoy it!\n\n#satisfying #relaxing #simulation #asmr #sleep';
+    extra = ['video', dur.toLowerCase()];
+  } else {
+    title = pick([
+      name + ' 😌 #Shorts',
+      'Oddly Satisfying ' + name + ' #Shorts',
+      'So Satisfying To Watch #Shorts'
+    ]);
+    desc = name + ' - a short, satisfying and relaxing loop.\n\nSubscribe for more satisfying simulations!\n\n#Shorts #satisfying #relaxing #simulation #asmr';
+    extra = ['shorts', 'short', 'satisfying shorts'];
+  }
+  return { title: title.slice(0, 100), desc, tags: buildTags(extra, name) };
+}
+function show(k) {
+  tab = k;
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.k === k));
+  $('title').value = meta[k].title || '';
+  $('desc').value = meta[k].desc || '';
+  $('tags').value = meta[k].tags || '';
+}
+function regen(kind, force) {
+  if (!force && edited[kind]) return;
+  meta[kind] = make(kind);
+  edited[kind] = false;
+  if (kind === tab) show(kind);
+}
+function regenAll() { ['live', 'video', 'short'].forEach(k => regen(k, false)); }
+document.querySelectorAll('.tab').forEach(b => b.onclick = () => show(b.dataset.k));
+['title', 'desc', 'tags'].forEach(id => $(id).oninput = () => {
+  meta[tab] = { title: $('title').value, desc: $('desc').value, tags: $('tags').value };
+  edited[tab] = true;
+});
+$('regen').onclick = () => regen(tab, true);
+$('hours').oninput = () => regen('live', false);
+$('vmin').oninput = () => regen('video', false);
+$('ssec').oninput = () => regen('short', false);
+document.querySelectorAll('.copy').forEach(b => b.onclick = () => {
+  const el = $(b.dataset.t); el.select(); document.execCommand('copy'); el.blur();
+  const old = b.textContent; b.textContent = 'Copied!'; setTimeout(() => b.textContent = old, 1200);
+});
+$('studio').onclick = () => api.openStudio();
+
+/* ---------- YouTube login ---------- */
+function setLoggedIn(r) {
+  $('yst').textContent = r.loggedIn || r.ok ? 'Logged in: ' + r.name : (r.error ? 'Not logged in. ' + r.error : 'Not logged in.');
+}
+$('ylogin').onclick = async () => {
+  $('yst').textContent = 'A browser tab opened. Finish the login there...';
+  const r = await api.ytLogin($('cid').value, $('csec').value);
+  if (r.ok) { setLoggedIn(r); $('smode').value = 'auto'; updateMode(); }
+  else $('yst').textContent = 'Login failed: ' + r.error;
+};
+$('ylogout').onclick = async () => { await api.ytLogout(); $('yst').textContent = 'Not logged in.'; };
+function updateMode() { $('keyRow').classList.toggle('hide', $('smode').value === 'auto'); }
+$('smode').onchange = updateMode;
+
+/* ---------- settings / controls ---------- */
+const cfg = () => ({
+  key: $('key').value, res: $('res').value, fps: 30, bitrate: +$('bitrate').value || 4500,
+  autostart: $('auto').checked, files, hours: +$('hours').value, switchMin: +$('switchMin').value || 30,
+  mode: $('smode').value, privacy: $('privacy').value, makePublic: $('pub').checked, postMsg: $('postmsg').value,
+  videoMinutes: +$('vmin').value, shortSeconds: +$('ssec').value,
+  upload: $('upload').checked, uploadPrivacy: $('uprivacy').value,
+  clientId: $('cid').value, clientSecret: $('csec').value,
+  meta, selectedFile: ([...$('files').selectedOptions][0] || {}).value || ''
+});
+api.getSettings().then(s => {
+  $('key').value = s.key; $('res').value = s.res; $('bitrate').value = s.bitrate;
+  $('auto').checked = s.autostart; $('hours').value = s.hours; $('switchMin').value = s.switchMin;
+  $('smode').value = s.mode; $('privacy').value = s.privacy; $('pub').checked = s.makePublic;
+  $('postmsg').value = s.postMsg; $('vmin').value = s.videoMinutes; $('ssec').value = s.shortSeconds;
+  $('upload').checked = s.upload; $('uprivacy').value = s.uploadPrivacy;
+  $('cid').value = s.clientId; $('csec').value = s.clientSecret;
+  updateMode();
+  files = s.files || []; renderFiles();
+  api.ytStatus(s.clientId, s.clientSecret).then(setLoggedIn);
+});
 $('res').onchange = () => { $('bitrate').value = $('res').value === '1080' ? 6800 : 4500; };
 $('show').onclick = () => { const k = $('key'); k.type = k.type === 'password' ? 'text' : 'password'; };
-$('live').onclick = () => api.start(cfg(), false);
-$('test').onclick = () => api.start(cfg(), true);
+$('live').onclick = () => { show('live'); api.start(cfg(), 'live'); };
+$('test').onclick = () => api.start(cfg(), 'test');
+$('mkvideo').onclick = () => { show('video'); api.start(cfg(), 'video'); };
+$('mkshort').onclick = () => { show('short'); api.start(cfg(), 'short'); };
 $('stop').onclick = () => api.stop();
+$('chatsend').onclick = async () => {
+  const t = $('chatmsg').value.trim(); if (!t) return;
+  const r = await api.chatSend(t);
+  if (r.ok) { $('chatmsg').value = ''; addChat('Me', t); } else addChat('!', r.error);
+};
+$('chatmsg').addEventListener('keydown', e => { if (e.key === 'Enter') $('chatsend').click(); });
+
+/* ---------- events from the app ---------- */
+function addChat(a, t) { const c = $('chat'); c.value += a + ': ' + t + '\n'; c.scrollTop = c.scrollHeight; }
 api.onLog(m => { const l = $('log'); l.value += m + '\n'; l.scrollTop = l.scrollHeight; });
-const labels = { idle: 'Ready', starting: 'Starting...', live: '🔴 LIVE', testing: '⏺ Recording test...' };
+const labels = { idle: 'Ready', starting: 'Starting...', live: '🔴 LIVE', testing: '⏺ Recording test...', recording: '⏺ Recording...', uploading: '⬆ Uploading...' };
 api.onStatus(s => {
-  $('status').textContent = labels[s] || s;
+  $('st').textContent = labels[s] || s;
   const busy = s !== 'idle';
-  $('live').disabled = busy; $('test').disabled = busy; $('stop').disabled = !busy;
+  ['live', 'test', 'mkvideo', 'mkshort'].forEach(id => $(id).disabled = busy);
+  $('stop').disabled = !busy || s === 'uploading';
+  if (!busy) { $('now').textContent = ''; $('viewers').textContent = ''; }
 });
+api.onTimer(t => { endsAt = t; if (!t) $('count').textContent = ''; });
+api.onPreview(d => { $('prev').src = d || ''; });
+api.onNowPlaying(n => { $('now').textContent = 'Now playing: ' + n; });
+api.onViewers(v => { $('viewers').textContent = '👁 ' + (v.viewers != null ? v.viewers : '-') + ' watching   👍 ' + (v.likes != null ? v.likes : '-'); });
+api.onChat(m => addChat(m.author, m.text));
+api.onUploadProgress(p => { $('count').textContent = p == null ? '' : 'Uploading ' + p + '%'; });
+setInterval(() => {
+  if (!endsAt) return;
+  const s = Math.max(0, Math.round((endsAt - Date.now()) / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
+  $('count').textContent = 'Ends in ' + h + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+}, 1000);
+regenAll();
+show('live');
 </script></body></html>
