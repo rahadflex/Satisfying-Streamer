@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Satisfying Streamer</title>
+<style>
+  body{margin:0;padding:20px;background:#10121c;color:#eee;font:14px system-ui,sans-serif}
+  h1{font-size:20px;margin:0 0 14px}
+  label{display:block;margin:12px 0 4px;color:#aab}
+  input[type=password],input[type=text],input[type=number],select{width:100%;padding:8px;border-radius:6px;border:1px solid #334;background:#1a1d2c;color:#fff;box-sizing:border-box}
+  .row{display:flex;gap:10px}.row>div{flex:1}
+  .btns{display:flex;gap:10px;margin:18px 0}
+  button{flex:1;padding:11px;border:0;border-radius:8px;font-size:14px;cursor:pointer;color:#fff}
+  #live{background:#e0245e}#test{background:#3b5bdb}#stop{background:#555}
+  button:disabled{opacity:.4;cursor:default}
+  #status{padding:8px 12px;border-radius:6px;background:#1a1d2c;margin-bottom:8px}
+  #log{width:100%;height:230px;background:#0a0b12;color:#9fe;border:1px solid #334;border-radius:6px;padding:8px;box-sizing:border-box;font:12px Consolas,monospace;resize:none}
+  .chk{display:flex;gap:8px;align-items:center;margin-top:14px;color:#ccd}
+</style></head><body>
+<h1>Satisfying Streamer</h1>
+<label>YouTube stream key</label>
+<div class="row"><div style="flex:4"><input type="password" id="key" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx"></div>
+<div><button id="show" style="background:#333;padding:8px">Show</button></div></div>
+<div class="row">
+  <div><label>Quality</label><select id="res"><option value="720">720p</option><option value="1080">1080p</option></select></div>
+  <div><label>Bitrate (kbps)</label><input type="number" id="bitrate" value="4500"></div>
+</div>
+<div class="chk"><input type="checkbox" id="auto"><span>Start streaming automatically when this app opens</span></div>
+<div class="btns">
+  <button id="test">Test (30 sec video)</button>
+  <button id="live">Go Live</button>
+  <button id="stop" disabled>Stop</button>
+</div>
+<div id="status">Ready</div>
+<textarea id="log" readonly></textarea>
+<script>
+const $ = id => document.getElementById(id);
+const cfg = () => ({ key: $('key').value, res: $('res').value, fps: 30, bitrate: +$('bitrate').value || 4500, autostart: $('auto').checked });
+api.getSettings().then(s => { $('key').value = s.key; $('res').value = s.res; $('bitrate').value = s.bitrate; $('auto').checked = s.autostart; });
+$('res').onchange = () => { $('bitrate').value = $('res').value === '1080' ? 6800 : 4500; };
+$('show').onclick = () => { const k = $('key'); k.type = k.type === 'password' ? 'text' : 'password'; };
+$('live').onclick = () => api.start(cfg(), false);
+$('test').onclick = () => api.start(cfg(), true);
+$('stop').onclick = () => api.stop();
+api.onLog(m => { const l = $('log'); l.value += m + '\n'; l.scrollTop = l.scrollHeight; });
+const labels = { idle: 'Ready', starting: 'Starting...', live: '🔴 LIVE', testing: '⏺ Recording test...' };
+api.onStatus(s => {
+  $('status').textContent = labels[s] || s;
+  const busy = s !== 'idle';
+  $('live').disabled = busy; $('test').disabled = busy; $('stop').disabled = !busy;
+});
+</script></body></html>

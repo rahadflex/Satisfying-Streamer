@@ -1,0 +1,1441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>50 Satisfying Mathematical & Harmonic Physics Simulations</title>
+<style>
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    background: #06060c;
+    overflow: hidden;
+    font-family: system-ui, -apple-system, sans-serif;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: pointer;
+  }
+  #hud {
+    position: fixed;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    padding: 8px 16px;
+    border-radius: 999px;
+    background: rgba(14, 16, 28, 0.72);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.9);
+    font-size: 13px;
+    letter-spacing: 0.3px;
+    transition: opacity 0.5s ease;
+    z-index: 10;
+    white-space: nowrap;
+  }
+  #hud.dimmed { opacity: 0.3; }
+  #hud:hover { opacity: 1; }
+  .pill-btn {
+    background: rgba(255, 255, 255, 0.14);
+    border: none;
+    color: #fff;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: background 0.2s;
+  }
+  .pill-btn:hover { background: rgba(255, 255, 255, 0.28); }
+  #audio-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #ff4b6e;
+    box-shadow: 0 0 8px #ff4b6e;
+    transition: background 0.3s, box-shadow 0.3s;
+    flex-shrink: 0;
+  }
+  #audio-dot.on {
+    background: #23f5b4;
+    box-shadow: 0 0 8px #23f5b4;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">
+  <span id="audio-dot"></span>
+  <span id="sim-title">Click anywhere for sound</span>
+  <button class="pill-btn" id="prev-btn">⏮</button>
+  <button class="pill-btn" id="next-btn">Next ⏭</button>
+</div>
+
+<script>
+(() => {
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d');
+  const titleEl = document.getElementById('sim-title');
+  const audioDot = document.getElementById('audio-dot');
+  const hud = document.getElementById('hud');
+
+  const TAU = Math.PI * 2;
+  const HP = Math.PI / 2;
+  const GA = 2.399963229728653;
+
+  let W = 0, H = 0, dpr = 1;
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    cv.width = Math.round(W * dpr);
+    cv.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  const PALETTES = [
+    ['#ff3670', '#ff9d30', '#23dcff', '#b44bff'],
+    ['#23f5b4', '#00dcd2', '#3c82ff', '#ff50be'],
+    ['#ffe241', '#ff822d', '#ff4191', '#a055ff'],
+    ['#23ebff', '#2d82ff', '#be4bff', '#ff4bb4'],
+    ['#afff37', '#28eb9b', '#00dccd', '#2dcdff'],
+    ['#ff5e7e', '#ffbe3d', '#38f2af', '#7a6bff']
+  ];
+
+  /* =========================================================================
+     1. SELF-SCORING FM & CHORD PROGRESSION SOUND ENGINE
+     ========================================================================= */
+  const Sound = (() => {
+    let ac = null, master = null, comp = null, noiseBuf = null;
+    let lastNoteTime = 0, activeVoices = 0;
+
+    const CHORDS = [
+      [53, 57, 60, 64, 67, 71, 72, 76, 79, 83, 84, 88], // Fmaj9 (#11)
+      [52, 55, 59, 62, 67, 71, 74, 76, 79, 83, 86, 91], // Em7
+      [50, 53, 57, 60, 64, 69, 72, 76, 77, 81, 84, 88], // Dm9
+      [48, 52, 55, 59, 62, 67, 71, 74, 76, 79, 83, 86]  // Cmaj9
+    ];
+
+    const midiToFreq = m => 440 * Math.pow(2, (m - 69) / 12);
+
+    function init() {
+      if (ac) return;
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      ac = new AudioCtx();
+
+      comp = ac.createDynamicsCompressor();
+      comp.threshold.value = -16;
+      comp.knee.value = 18;
+      comp.ratio.value = 6;
+      comp.attack.value = 0.004;
+      comp.release.value = 0.18;
+
+      master = ac.createGain();
+      master.gain.value = 0.32;
+
+      comp.connect(master);
+      master.connect(ac.destination);
+
+      noiseBuf = ac.createBuffer(1, Math.floor(ac.sampleRate * 0.4), ac.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    }
+
+    function unlock() {
+      init();
+      if (!ac) return;
+      if (ac.state !== 'running') {
+        ac.resume().then(() => {
+          audioDot.classList.add('on');
+          hud.classList.add('dimmed');
+        }).catch(() => {});
+      } else {
+        audioDot.classList.add('on');
+      }
+    }
+
+    function pluck(normPitch = 0.5, pan = 0, vel = 0.8, elapsedSec = 0) {
+      if (!ac || ac.state !== 'running') return;
+      const now = ac.currentTime;
+      if (now - lastNoteTime < 0.022 || activeVoices > 22) return;
+      lastNoteTime = now;
+
+      const chordIdx = Math.floor(elapsedSec / 5) % CHORDS.length;
+      const scale = CHORDS[chordIdx];
+      const clamped = Math.max(0, Math.min(0.999, normPitch));
+      const freq = midiToFreq(scale[Math.floor(clamped * scale.length)]);
+
+      activeVoices++;
+      const carrier = ac.createOscillator();
+      const mod = ac.createOscillator();
+      const modGain = ac.createGain();
+      const env = ac.createGain();
+      const panner = ac.createStereoPanner ? ac.createStereoPanner() : null;
+
+      carrier.type = 'sine';
+      carrier.frequency.setValueAtTime(freq, now);
+
+      mod.type = 'sine';
+      mod.frequency.setValueAtTime(freq * 2.0, now);
+
+      const modDepth = freq * (1.2 + vel * 1.4);
+      modGain.gain.setValueAtTime(modDepth, now);
+      modGain.gain.exponentialRampToValueAtTime(0.01, now + 0.055);
+
+      const peakGain = Math.min(0.24, (0.06 + vel * 0.14));
+      const decay = 0.55 + (1 - clamped) * 0.85;
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(peakGain, now + 0.006);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + decay);
+
+      mod.connect(modGain);
+      modGain.connect(carrier.frequency);
+      carrier.connect(env);
+
+      if (panner) {
+        panner.pan.setValueAtTime(Math.max(-0.9, Math.min(0.9, pan)), now);
+        env.connect(panner);
+        panner.connect(comp);
+      } else {
+        env.connect(comp);
+      }
+
+      carrier.start(now);
+      mod.start(now);
+      carrier.stop(now + decay + 0.05);
+      mod.stop(now + decay + 0.05);
+      carrier.onended = () => { activeVoices = Math.max(0, activeVoices - 1); };
+    }
+
+    function shatter(pan = 0, intensity = 1) {
+      if (!ac || ac.state !== 'running' || !noiseBuf) return;
+      const now = ac.currentTime;
+
+      const sub = ac.createOscillator();
+      const subEnv = ac.createGain();
+      sub.type = 'sine';
+      sub.frequency.setValueAtTime(135, now);
+      sub.frequency.exponentialRampToValueAtTime(36, now + 0.28);
+      subEnv.gain.setValueAtTime(0.26 * intensity, now);
+      subEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+      sub.connect(subEnv);
+      subEnv.connect(comp);
+      sub.start(now);
+      sub.stop(now + 0.32);
+
+      const src = ac.createBufferSource();
+      src.buffer = noiseBuf;
+      const hp = ac.createBiquadFilter();
+      hp.type = 'bandpass';
+      hp.frequency.setValueAtTime(3400, now);
+      hp.Q.value = 1.4;
+
+      const nEnv = ac.createGain();
+      nEnv.gain.setValueAtTime(0.14 * intensity, now);
+      nEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+
+      src.connect(hp);
+      hp.connect(nEnv);
+      nEnv.connect(comp);
+      src.start(now);
+      src.stop(now + 0.38);
+    }
+
+    return { unlock, pluck, shatter };
+  })();
+
+  ['pointerdown', 'touchstart', 'keydown'].forEach(evt =>
+    window.addEventListener(evt, Sound.unlock, { passive: true })
+  );
+
+  /* =========================================================================
+     2. VISUAL HELPERS, SPARKS & SCREEN JUICE
+     ========================================================================= */
+  let shakeX = 0, shakeY = 0, shakeMag = 0, hitStop = 0;
+  const sparks = [];
+
+  function triggerJuice(mag = 4, stopSec = 0) {
+    shakeMag = Math.max(shakeMag, mag);
+    hitStop = Math.max(hitStop, stopSec);
+  }
+
+  function spawnSparks(x, y, color, count = 12, speed = 160) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * TAU;
+      const s = speed * (0.3 + Math.random() * 0.85);
+      sparks.push({
+        x, y,
+        vx: Math.cos(a) * s,
+        vy: Math.sin(a) * s,
+        life: 1,
+        decay: 1.7 + Math.random() * 1.4,
+        r: 1.5 + Math.random() * 2.4,
+        color
+      });
+    }
+  }
+
+  function updateAndDrawSparks(dt) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const p = sparks[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= 0.95;
+      p.vy *= 0.95;
+      p.life -= p.decay * dt;
+      if (p.life <= 0) {
+        sparks.splice(i, 1);
+        continue;
+      }
+      ctx.globalAlpha = p.life;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r * p.life, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawOrb(x, y, r, color, flash = 0, glow = true) {
+    if (r <= 0.5) return;
+    ctx.save();
+    if (glow) {
+      ctx.shadowColor = color;
+      ctx.shadowBlur = Math.min(16, r * 0.85);
+    }
+    ctx.fillStyle = flash > 0.05 ? '#ffffff' : color;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, TAU);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    if (r > 3.5) {
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.beginPath();
+      ctx.arc(x - r * 0.28, y - r * 0.28, r * 0.22, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  const normAngle = a => ((a % TAU) + TAU) % TAU;
+  const angleInGap = (theta, gapCenter, gapHalf) =>
+    Math.abs(normAngle(theta - gapCenter + Math.PI) - Math.PI) < gapHalf;
+
+  function drawArenaRing(cx, cy, R, color, alpha = 0.22) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, 0, TAU);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Helper to draw glowing parametric curve + leading orb with axis-crossing notes
+  function runParametricCurve(state, R, cx, cy, P, elapsed, tMax, steps, trailSteps, evalPt, orbScale = 0.028) {
+    drawArenaRing(cx, cy, R, P[2], 0.25);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+    for (let i = 1; i <= trailSteps; i++) {
+      const f = i / trailSteps;
+      const a0 = tMax - (trailSteps - i + 1) * steps;
+      const a1 = tMax - (trailSteps - i) * steps;
+      const p0 = evalPt(a0);
+      const p1 = evalPt(a1);
+      ctx.strokeStyle = P[Math.floor(f * 3.99) % P.length];
+      ctx.globalAlpha = f * 0.72;
+      ctx.lineWidth = R * orbScale * (0.35 + f * 1.15);
+      ctx.beginPath();
+      ctx.moveTo(cx + p0[0], cy + p0[1]);
+      ctx.lineTo(cx + p1[0], cy + p1[1]);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    const head = evalPt(tMax);
+    const sx = Math.sign(head[0]);
+    const sy = Math.sign(head[1]);
+    if (state.lastSx !== undefined && ((sx !== state.lastSx && sx !== 0) || (sy !== state.lastSy && sy !== 0))) {
+      const pitch = Math.min(1, Math.hypot(head[0], head[1]) / R);
+      Sound.pluck(pitch, head[0] / R, 0.75, elapsed);
+      spawnSparks(cx + head[0], cy + head[1], P[0], 4, 80);
+    }
+    state.lastSx = sx;
+    state.lastSy = sy;
+    drawOrb(cx + head[0], cy + head[1], R * orbScale * 1.45, '#ffffff', 0.25, true);
+  }
+
+  /* =========================================================================
+     3. CACHED AMBIENT BACKGROUND
+     ========================================================================= */
+  const bgCanvas = document.createElement('canvas');
+  const bgCtx = bgCanvas.getContext('2d', { alpha: false });
+  let bgW = 0, bgH = 0;
+
+  function drawBackground() {
+    if (bgW !== W || bgH !== H) {
+      bgW = W; bgH = H;
+      bgCanvas.width = Math.max(1, W);
+      bgCanvas.height = Math.max(1, H);
+      const g = bgCtx.createRadialGradient(W * 0.5, H * 0.5, 10, W * 0.5, H * 0.5, Math.max(W, H) * 0.7);
+      g.addColorStop(0, '#101326');
+      g.addColorStop(0.55, '#090a16');
+      g.addColorStop(1, '#040409');
+      bgCtx.fillStyle = g;
+      bgCtx.fillRect(0, 0, W, H);
+    }
+    ctx.drawImage(bgCanvas, 0, 0, W, H);
+  }
+
+  /* =========================================================================
+     4. 50 SIMULATIONS (5 HERO PHYSICS + 45 COMPACT EQUATION & HYBRID ENGINES)
+     ========================================================================= */
+  const SIMULATIONS = [];
+
+  // --- HERO 1: CONCENTRIC RING ESCAPE ---
+  SIMULATIONS.push({
+    name: '01 · Concentric Ring Escape',
+    duration: 20,
+    init(R, P) {
+      const ringCount = 9;
+      this.rings = [];
+      for (let i = 0; i < ringCount; i++) {
+        this.rings.push({
+          r: R * ((i + 1.5) / (ringCount + 1)),
+          angle: (i * 0.9) % TAU,
+          speed: (i % 2 === 0 ? 1 : -1) * (0.75 + i * 0.14),
+          gapHalf: 0.42 - i * 0.012,
+          color: P[i % P.length],
+          flash: 0,
+          broken: false
+        });
+      }
+      const a = Math.random() * TAU, spd = R * 0.72;
+      this.ball = { x: Math.cos(a) * R * 0.05, y: Math.sin(a) * R * 0.05, vx: Math.cos(a + 0.4) * spd, vy: Math.sin(a + 0.4) * spd, r: Math.max(7, R * 0.032), trail: [], flash: 0 };
+    },
+    update(dt, R, cx, cy, P, elapsed) {
+      const b = this.ball;
+      b.vy += R * 0.55 * dt;
+      b.x += b.vx * dt; b.y += b.vy * dt;
+      b.flash = Math.max(0, b.flash - dt * 5);
+      b.trail.push({ x: b.x, y: b.y });
+      if (b.trail.length > 26) b.trail.shift();
+
+      let activeRing = null;
+      for (const ring of this.rings) {
+        ring.angle = normAngle(ring.angle + ring.speed * dt);
+        ring.flash = Math.max(0, ring.flash - dt * 4);
+        if (!ring.broken && !activeRing) activeRing = ring;
+      }
+
+      const dist = Math.hypot(b.x, b.y);
+      const theta = Math.atan2(b.y, b.x);
+      if (activeRing && dist + b.r >= activeRing.r) {
+        if (angleInGap(theta, activeRing.angle, activeRing.gapHalf)) {
+          activeRing.broken = true;
+          const idx = this.rings.indexOf(activeRing);
+          Sound.shatter(b.x / R, 0.9);
+          Sound.pluck(0.3 + (idx / this.rings.length) * 0.7, b.x / R, 1, elapsed);
+          triggerJuice(5.5, 0.02);
+          for (let k = 0; k < 20; k++) {
+            const sa = (k / 20) * TAU;
+            spawnSparks(cx + Math.cos(sa) * activeRing.r, cy + Math.sin(sa) * activeRing.r, activeRing.color, 2, 130);
+          }
+        } else {
+          const nx = b.x / (dist || 1), ny = b.y / (dist || 1);
+          const dot = b.vx * nx + b.vy * ny;
+          if (dot > 0) {
+            b.vx = (b.vx - 2 * dot * nx) * 1.022;
+            b.vy = (b.vy - 2 * dot * ny) * 1.022;
+            const spd = Math.hypot(b.vx, b.vy), maxSpd = R * 2.4;
+            if (spd > maxSpd) { b.vx = (b.vx / spd) * maxSpd; b.vy = (b.vy / spd) * maxSpd; }
+            b.x = nx * (activeRing.r - b.r - 0.5);
+            b.y = ny * (activeRing.r - b.r - 0.5);
+            activeRing.flash = 1; b.flash = 1;
+            Sound.pluck(Math.min(1, spd / (R * 2.2)), b.x / R, 0.85, elapsed);
+            spawnSparks(cx + nx * activeRing.r, cy + ny * activeRing.r, activeRing.color, 7, 140);
+          }
+        }
+      } else if (!activeRing && dist + b.r >= R) {
+        const nx = b.x / (dist || 1), ny = b.y / (dist || 1);
+        const dot = b.vx * nx + b.vy * ny;
+        if (dot > 0) {
+          b.vx -= 2 * dot * nx; b.vy -= 2 * dot * ny;
+          b.x = nx * (R - b.r); b.y = ny * (R - b.r);
+          b.flash = 1;
+          Sound.pluck(Math.random(), b.x / R, 0.9, elapsed);
+          spawnSparks(cx + nx * R, cy + ny * R, P[0], 10, 180);
+        }
+      }
+    },
+    draw(R, cx, cy, P) {
+      drawArenaRing(cx, cy, R, '#ffffff', 0.14);
+      for (const ring of this.rings) {
+        if (ring.broken) continue;
+        ctx.save();
+        ctx.strokeStyle = ring.flash > 0.1 ? '#ffffff' : ring.color;
+        ctx.lineWidth = 4 + ring.flash * 3;
+        ctx.lineCap = 'round';
+        ctx.shadowColor = ring.color;
+        ctx.shadowBlur = 10 + ring.flash * 10;
+        ctx.beginPath();
+        ctx.arc(cx, cy, ring.r, ring.angle + ring.gapHalf, ring.angle + TAU - ring.gapHalf);
+        ctx.stroke();
+        ctx.restore();
+      }
+      const b = this.ball;
+      if (b.trail.length > 1) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        for (let i = 1; i < b.trail.length; i++) {
+          const t = i / b.trail.length;
+          ctx.strokeStyle = P[0];
+          ctx.globalAlpha = t * 0.55;
+          ctx.lineWidth = b.r * 1.6 * t;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(cx + b.trail[i - 1].x, cy + b.trail[i - 1].y);
+          ctx.lineTo(cx + b.trail[i].x, cy + b.trail[i].y);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      drawOrb(cx + b.x, cy + b.y, b.r, '#ffffff', b.flash, true);
+    }
+  });
+
+  // --- HERO 2: MITOSIS BUBBLE PACKING ---
+  SIMULATIONS.push({
+    name: '02 · Mitosis Bubble Packing',
+    duration: 20,
+    init(R, P) {
+      this.orbs = [];
+      this.maxOrbs = 70;
+      this.splitCooldown = 0;
+      for (let i = 0; i < 2; i++) {
+        const a = i * Math.PI + 0.4;
+        this.orbs.push({ x: Math.cos(a) * R * 0.35, y: Math.sin(a) * R * 0.35, vx: Math.cos(a + 1.2) * R * 0.55, vy: Math.sin(a + 1.2) * R * 0.55, r: R * 0.16, color: P[i % P.length], flash: 0, age: 0 });
+      }
+    },
+    update(dt, R, cx, cy, P, elapsed) {
+      this.splitCooldown = Math.max(0, this.splitCooldown - dt);
+      const orbs = this.orbs, newOrbs = [];
+      for (const o of orbs) {
+        o.age += dt; o.flash = Math.max(0, o.flash - dt * 4);
+        o.vy += R * 0.25 * dt; o.x += o.vx * dt; o.y += o.vy * dt;
+        o.vx *= 0.996; o.vy *= 0.996;
+        const d = Math.hypot(o.x, o.y);
+        if (d + o.r > R) {
+          const nx = o.x / (d || 1), ny = o.y / (d || 1);
+          o.x = nx * (R - o.r); o.y = ny * (R - o.r);
+          const dot = o.vx * nx + o.vy * ny;
+          if (dot > 0) {
+            o.vx -= 1.92 * dot * nx; o.vy -= 1.92 * dot * ny; o.flash = 0.7;
+            Sound.pluck(Math.min(1, orbs.length / this.maxOrbs), o.x / R, 0.55, elapsed);
+          }
+        }
+      }
+      for (let i = 0; i < orbs.length; i++) {
+        for (let j = i + 1; j < orbs.length; j++) {
+          const a = orbs[i], b = orbs[j], dx = b.x - a.x, dy = b.y - a.y, dist = Math.hypot(dx, dy), minD = a.r + b.r;
+          if (dist < minD && dist > 0.001) {
+            const nx = dx / dist, ny = dy / dist, ov = minD - dist;
+            a.x -= nx * ov * 0.5; a.y -= ny * ov * 0.5; b.x += nx * ov * 0.5; b.y += ny * ov * 0.5;
+            const rvx = b.vx - a.vx, rvy = b.vy - a.vy, vn = rvx * nx + rvy * ny;
+            if (vn < 0) {
+              const imp = -1.85 * vn * 0.5;
+              a.vx -= imp * nx; a.vy -= imp * ny; b.vx += imp * nx; b.vy += imp * ny;
+              if (this.splitCooldown <= 0 && orbs.length + newOrbs.length < this.maxOrbs && a.age > 0.55 && a.r > R * 0.048) {
+                this.splitCooldown = 0.13;
+                a.r *= 0.76; a.age = 0; a.flash = 1;
+                const col = P[(orbs.length + newOrbs.length) % P.length];
+                newOrbs.push({ x: a.x - ny * a.r, y: a.y + nx * a.r, vx: a.vx - ny * R * 0.35, vy: a.vy + nx * R * 0.35, r: a.r, color: col, flash: 1, age: 0 });
+                Sound.pluck(Math.min(1, (orbs.length + newOrbs.length) / this.maxOrbs), a.x / R, 0.9, elapsed);
+                spawnSparks(cx + a.x, cy + a.y, col, 7, 110);
+              }
+            }
+          }
+        }
+      }
+      if (newOrbs.length) orbs.push(...newOrbs);
+    },
+    draw(R, cx, cy, P) {
+      drawArenaRing(cx, cy, R, P[2], 0.55);
+      for (const o of this.orbs) drawOrb(cx + o.x, cy + o.y, o.r * 0.96, o.color, o.flash, false);
+    }
+  });
+
+  // --- HERO 3: CHLADNI CYMATIC PLATE ---
+  SIMULATIONS.push({
+    name: '03 · Chladni Cymatic Plate',
+    duration: 20,
+    init() {
+      this.count = 1300;
+      this.px = new Float32Array(this.count);
+      this.py = new Float32Array(this.count);
+      for (let i = 0; i < this.count; i++) {
+        const a = Math.random() * TAU, rad = Math.sqrt(Math.random());
+        this.px[i] = Math.cos(a) * rad; this.py[i] = Math.sin(a) * rad;
+      }
+      this.modes = [[2, 3], [3, 5], [4, 7], [5, 2], [6, 3], [7, 4]];
+      this.lastModeIdx = -1;
+    },
+    update(dt, R, cx, cy, P, elapsed) {
+      const modeStep = Math.floor(elapsed / 3.3);
+      const [n, m] = this.modes[modeStep % this.modes.length];
+      if (modeStep !== this.lastModeIdx) {
+        this.lastModeIdx = modeStep;
+        Sound.shatter(0, 0.65);
+        Sound.pluck((modeStep % 6) / 6, 0, 1, elapsed);
+        triggerJuice(4, 0);
+      }
+      const eps = 0.01;
+      for (let i = 0; i < this.count; i++) {
+        let x = this.px[i], y = this.py[i];
+        const val = Math.cos(n * Math.PI * x) * Math.cos(m * Math.PI * y) - Math.cos(m * Math.PI * x) * Math.cos(n * Math.PI * y);
+        const amp = Math.abs(val);
+        if (amp > 0.04) {
+          const vx = Math.cos(n * Math.PI * (x + eps)) * Math.cos(m * Math.PI * y) - Math.cos(m * Math.PI * (x + eps)) * Math.cos(n * Math.PI * y);
+          const vy = Math.cos(n * Math.PI * x) * Math.cos(m * Math.PI * (y + eps)) - Math.cos(m * Math.PI * x) * Math.cos(n * Math.PI * (y + eps));
+          const gx = (Math.abs(vx) - amp) / eps, gy = (Math.abs(vy) - amp) / eps;
+          const gLen = Math.hypot(gx, gy) || 1;
+          x -= (gx / gLen) * 0.018 * Math.min(1, amp);
+          y -= (gy / gLen) * 0.018 * Math.min(1, amp);
+        }
+        x += (Math.random() - 0.5) * 0.0045 * (0.3 + amp * 2.5);
+        y += (Math.random() - 0.5) * 0.0045 * (0.3 + amp * 2.5);
+        const d = Math.hypot(x, y);
+        if (d > 0.98) { x = (x / d) * 0.96; y = (y / d) * 0.96; }
+        this.px[i] = x; this.py[i] = y;
+      }
+    },
+    draw(R, cx, cy, P) {
+      drawArenaRing(cx, cy, R, P[1], 0.55);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.82;
+      for (let i = 0; i < this.count; i++) {
+        ctx.fillStyle = P[i % P.length];
+        ctx.fillRect(cx + this.px[i] * R - 1.3, cy + this.py[i] * R - 1.3, 2.6, 2.6);
+      }
+      ctx.restore();
+    }
+  });
+
+  // --- HERO 4: HARMONIC PENDULUM LOOM ---
+  SIMULATIONS.push({
+    name: '04 · Harmonic Pendulum Loom',
+    duration: 20,
+    init() { this.n = 16; this.prevPhase = new Float32Array(this.n); this.flash = new Float32Array(this.n); },
+    update(dt, R, cx, cy, P, elapsed) {
+      for (let i = 0; i < this.n; i++) {
+        this.flash[i] = Math.max(0, this.flash[i] - dt * 4.5);
+        const sNow = Math.sin(elapsed * (14 + i) * 0.065 * TAU);
+        if ((this.prevPhase[i] < 0 && sNow >= 0) || (this.prevPhase[i] > 0 && sNow <= 0)) {
+          this.flash[i] = 1;
+          Sound.pluck(i / (this.n - 1), ((i / (this.n - 1)) * 2 - 1) * 0.7, 0.7, elapsed);
+        }
+        this.prevPhase[i] = sNow;
+      }
+    },
+    draw(R, cx, cy, P, elapsed) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(cx - R * 0.9, cy); ctx.lineTo(cx + R * 0.9, cy); ctx.stroke();
+      const pts = [];
+      for (let i = 0; i < this.n; i++) {
+        const u = i / (this.n - 1);
+        pts.push({ x: cx + (u * 2 - 1) * R * 0.82, y: cy + Math.sin(elapsed * (14 + i) * 0.065 * TAU) * R * 0.68, f: this.flash[i], color: P[i % P.length] });
+      }
+      ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineWidth = 2.5;
+      for (let i = 0; i < pts.length - 1; i++) {
+        ctx.strokeStyle = pts[i].color; ctx.globalAlpha = 0.65;
+        ctx.beginPath(); ctx.moveTo(pts[i].x, pts[i].y); ctx.lineTo(pts[i + 1].x, pts[i + 1].y); ctx.stroke();
+      }
+      ctx.restore();
+      for (const p of pts) drawOrb(p.x, p.y, R * 0.028 * (1 + p.f * 0.35), p.color, p.f, true);
+    }
+  });
+
+  // --- HERO 5: GOLDEN SPIRAL CASCADE ---
+  SIMULATIONS.push({
+    name: '05 · Golden Spiral Cascade',
+    duration: 20,
+    init(R, P) {
+      this.pegs = [];
+      for (let i = 1; i <= 54; i++) {
+        const a = i * GA, rad = R * 0.84 * Math.sqrt(i / 54);
+        this.pegs.push({ x: Math.cos(a) * rad, y: Math.sin(a) * rad, r: Math.max(4, R * 0.018), color: P[i % P.length], flash: 0 });
+      }
+      this.marbles = []; this.spawnTimer = 0;
+    },
+    update(dt, R, cx, cy, P, elapsed) {
+      this.spawnTimer -= dt;
+      if (this.spawnTimer <= 0 && this.marbles.length < 22) {
+        this.spawnTimer = 0.36;
+        this.marbles.push({ x: (Math.random() - 0.5) * R * 0.55, y: -R * 0.92, vx: (Math.random() - 0.5) * 20, vy: 0, r: Math.max(5, R * 0.022), color: P[Math.floor(elapsed * 2) % P.length] });
+      }
+      const rot = 0.22 * dt, cosR = Math.cos(rot), sinR = Math.sin(rot);
+      for (const peg of this.pegs) {
+        const nx = peg.x * cosR - peg.y * sinR, ny = peg.x * sinR + peg.y * cosR;
+        peg.x = nx; peg.y = ny; peg.flash = Math.max(0, peg.flash - dt * 3.5);
+      }
+      for (let i = this.marbles.length - 1; i >= 0; i--) {
+        const m = this.marbles[i];
+        m.vy += R * 1.15 * dt; m.x += m.vx * dt; m.y += m.vy * dt;
+        for (const p of this.pegs) {
+          const dx = m.x - p.x, dy = m.y - p.y, dist = Math.hypot(dx, dy), minD = m.r + p.r;
+          if (dist < minD && dist > 0.001) {
+            const nx = dx / dist, ny = dy / dist;
+            m.x = p.x + nx * (minD + 0.5); m.y = p.y + ny * (minD + 0.5);
+            const dot = m.vx * nx + m.vy * ny;
+            if (dot < 0) {
+              m.vx = (m.vx - 1.68 * dot * nx) + (Math.random() - 0.5) * 14;
+              m.vy = (m.vy - 1.68 * dot * ny);
+              p.flash = 1;
+              Sound.pluck(1 - Math.min(1, (p.y + R) / (2 * R)), p.x / R, 0.72, elapsed);
+              spawnSparks(cx + p.x, cy + p.y, p.color, 5, 95);
+            }
+          }
+        }
+        if (Math.hypot(m.x, m.y) > R * 1.05 && m.y > 0) this.marbles.splice(i, 1);
+      }
+    },
+    draw(R, cx, cy) {
+      drawArenaRing(cx, cy, R, '#ffffff', 0.14);
+      for (const p of this.pegs) drawOrb(cx + p.x, cy + p.y, p.r * (1 + p.flash * 0.45), p.color, p.flash, p.flash > 0.2);
+      for (const m of this.marbles) drawOrb(cx + m.x, cy + m.y, m.r, '#ffffff', 0.2, true);
+    }
+  });
+
+  /* =========================================================================
+     45 COMPACT EQUATION & PHYSICS SIMULATORS (SIMS 06 TO 50)
+     ========================================================================= */
+
+  // Helper factory for parametric & polar mathematical equation curves (15 sims: 06..20)
+  const CURVE_DEFS = [
+    ['06 · Rhodonea Rose (k=5/2)', (a, R) => { const r = R * 0.88 * Math.cos(2.5 * a); return [Math.cos(a) * r, Math.sin(a) * r]; }, 0.85, 0.035, 110],
+    ['07 · Rhodonea Rose (k=7/3)', (a, R) => { const r = R * 0.88 * Math.cos((7 / 3) * a); return [Math.cos(a) * r, Math.sin(a) * r]; }, 0.85, 0.035, 120],
+    ['08 · Maurer Star Web (n=6, d=71°)', (a, R) => { const k = a * 71 * Math.PI / 180; const r = R * 0.88 * Math.sin(6 * k); return [Math.cos(k) * r, Math.sin(k) * r]; }, 0.32, 0.06, 95],
+    ['09 · Lissajous Harmony (3:4)', (a, R) => [Math.sin(3 * a + HP) * R * 0.82, Math.sin(4 * a) * R * 0.82], 0.75, 0.03, 100],
+    ['10 · Lissajous Knot (5:6)', (a, R) => [Math.sin(5 * a + HP) * R * 0.82, Math.sin(6 * a) * R * 0.82], 0.65, 0.028, 115],
+    ['11 · Epitrochoid 5-Lobe', (a, R) => [R * 0.56 * Math.cos(a) - R * 0.28 * Math.cos(6 * a), R * 0.56 * Math.sin(a) - R * 0.28 * Math.sin(6 * a)], 0.8, 0.03, 110],
+    ['12 · Hypotrochoid Deltoid Star', (a, R) => [R * 0.58 * Math.cos(a) + R * 0.3 * Math.cos(4 * a), R * 0.58 * Math.sin(a) - R * 0.3 * Math.sin(4 * a)], 0.85, 0.03, 110],
+    ['13 · Butterfly Transcendental', (a, R) => { const e = Math.exp(Math.sin(a)) - 2 * Math.cos(4 * a) + Math.pow(Math.sin((2 * a - Math.PI) / 24), 5); return [Math.sin(a) * e * R * 0.22, -Math.cos(a) * e * R * 0.22]; }, 0.9, 0.03, 120],
+    ['14 · Lemniscate Infinity Loop', (a, R) => { const d = 1 + Math.sin(a) * Math.sin(a); return [(R * 0.88 * Math.cos(a)) / d, (R * 0.88 * Math.sin(a) * Math.cos(a)) / d]; }, 1.3, 0.035, 90],
+    ['15 · Cardioid Heart Orbit', (a, R) => { const r = R * 0.44 * (1 - Math.sin(a)); return [Math.cos(a) * r, Math.sin(a) * r + R * 0.22]; }, 1.2, 0.035, 95],
+    ['16 · Nephroid Kidney Caustic', (a, R) => [R * 0.28 * (3 * Math.cos(a) - Math.cos(3 * a)), R * 0.28 * (3 * Math.sin(a) - Math.sin(3 * a))], 1.0, 0.03, 100],
+    ['17 · Astroid 4-Cusp Hypocycloid', (a, R) => [R * 0.86 * Math.pow(Math.cos(a), 3), R * 0.86 * Math.pow(Math.sin(a), 3)], 1.1, 0.03, 95],
+    ['18 · Fourier 3-Arm Epicycle', (a, R) => [R * (0.42 * Math.cos(a) + 0.26 * Math.cos(3 * a) + 0.16 * Math.cos(-5 * a)), R * (0.42 * Math.sin(a) + 0.26 * Math.sin(3 * a) + 0.16 * Math.sin(-5 * a))], 0.75, 0.03, 115],
+    ['19 · Fourier 4-Arm Rose Gear', (a, R) => [R * (0.38 * Math.cos(a) + 0.24 * Math.cos(-4 * a) + 0.16 * Math.cos(7 * a) + 0.08 * Math.cos(-10 * a)), R * (0.38 * Math.sin(a) + 0.24 * Math.sin(-4 * a) + 0.16 * Math.sin(7 * a) + 0.08 * Math.sin(-10 * a))], 0.65, 0.025, 125],
+    ['20 · Harmonograph Damped Spiral', (a, R) => { const dec = Math.exp(-0.035 * (a % 24)); return [R * 0.85 * dec * Math.sin(2.01 * a + 0.4), R * 0.85 * dec * Math.sin(3.0 * a)]; }, 1.4, 0.03, 130]
+  ];
+
+  for (const [name, fn, speed, step, trailLen] of CURVE_DEFS) {
+    SIMULATIONS.push({
+      name,
+      duration: 16,
+      init() { this.lastSx = undefined; this.lastSy = undefined; },
+      update() {},
+      draw(R, cx, cy, P, elapsed) {
+        runParametricCurve(this, R, cx, cy, P, elapsed, elapsed * speed, step, trailLen, a => fn(a, R));
+      }
+    });
+  }
+
+  // Helper factory for multi-body orbital & wave-lattice equations (15 sims: 21..35)
+  const LATTICE_DEFS = [
+    ['21 · Phyllotaxis Breathing Vortex', (t, R, cx, cy, P, st, el) => {
+      const n = 120;
+      for (let i = 1; i <= n; i++) {
+        const a = i * GA + t * 0.35 + Math.sin(t * 1.4 - i * 0.05) * 0.4;
+        const rad = R * 0.88 * Math.sqrt(i / n) * (0.85 + 0.15 * Math.sin(t * 2 - i * 0.1));
+        drawOrb(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad, R * 0.022 * (0.6 + 0.5 * (i / n)), P[i % P.length], 0, false);
+      }
+      if (Math.floor(t * 2.2) !== st.tick) { st.tick = Math.floor(t * 2.2); Sound.pluck((st.tick % 8) / 8, Math.sin(t), 0.65, el); }
+    }],
+    ['22 · Polyrhythm Orbit Rings (1..12)', (t, R, cx, cy, P, st, el) => {
+      const n = 12;
+      for (let i = 0; i < n; i++) {
+        const r = R * (0.18 + 0.74 * (i / (n - 1)));
+        const spd = (8 + i) * 0.16;
+        const a = t * spd - HP;
+        drawArenaRing(cx, cy, r, P[i % P.length], 0.22);
+        const turns = Math.floor((a + HP) / TAU);
+        if (st.turns[i] !== undefined && turns !== st.turns[i]) {
+          st.flash[i] = 1;
+          Sound.pluck(i / (n - 1), Math.cos(a), 0.75, el);
+        }
+        st.turns[i] = turns;
+        st.flash[i] = Math.max(0, (st.flash[i] || 0) - 0.06);
+        drawOrb(cx + Math.cos(a) * r, cy + Math.sin(a) * r, R * 0.026, P[i % P.length], st.flash[i], true);
+      }
+    }],
+    ['23 · Counter-Rotating Star Polygon', (t, R, cx, cy, P, st, el) => {
+      const n = 14;
+      for (let i = 0; i < n; i++) {
+        const dir = i % 2 === 0 ? 1 : -1;
+        const a = (i / n) * TAU + t * 0.9 * dir;
+        const rad = R * (0.45 + 0.4 * Math.sin(t * 1.8 + i));
+        drawOrb(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad, R * 0.032, P[i % P.length], 0, true);
+      }
+      if (Math.floor(t * 2.8) !== st.tick) { st.tick = Math.floor(t * 2.8); Sound.pluck((st.tick % 10) / 10, 0, 0.7, el); }
+    }],
+    ['24 · Spherical Radial Wave Grid', (t, R, cx, cy, P, st, el) => {
+      const g = 13;
+      for (let y = 0; y < g; y++) for (let x = 0; x < g; x++) {
+        const nx = (x / (g - 1)) * 2 - 1, ny = (y / (g - 1)) * 2 - 1, d = Math.hypot(nx, ny);
+        if (d > 0.95) continue;
+        const z = Math.sin(d * 8.5 - t * 4.2);
+        drawOrb(cx + nx * R * 0.9, cy + ny * R * 0.9, (R / g) * 0.42 * (0.55 + 0.45 * z), P[Math.floor((z + 1) * 1.99) % P.length], 0, false);
+      }
+      if (Math.floor(t * 2.5) !== st.tick) { st.tick = Math.floor(t * 2.5); Sound.pluck((st.tick % 7) / 7, 0, 0.65, el); }
+    }],
+    ['25 · Interference Double-Source Ripples', (t, R, cx, cy, P, st, el) => {
+      const g = 15, s1x = Math.cos(t * 0.7) * 0.4, s2x = -s1x;
+      for (let y = 0; y < g; y++) for (let x = 0; x < g; x++) {
+        const nx = (x / (g - 1)) * 2 - 1, ny = (y / (g - 1)) * 2 - 1;
+        if (Math.hypot(nx, ny) > 0.95) continue;
+        const d1 = Math.hypot(nx - s1x, ny), d2 = Math.hypot(nx - s2x, ny);
+        const z = (Math.sin(d1 * 11 - t * 4.5) + Math.sin(d2 * 11 - t * 4.5)) * 0.5;
+        drawOrb(cx + nx * R * 0.9, cy + ny * R * 0.9, (R / g) * 0.44 * (0.5 + 0.5 * z), P[z > 0 ? 0 : 2], 0, false);
+      }
+      if (Math.floor(t * 2.4) !== st.tick) { st.tick = Math.floor(t * 2.4); Sound.pluck(0.5 + 0.4 * Math.sin(t), s1x, 0.65, el); }
+    }],
+    ['26 · DNA Double Helix Projection', (t, R, cx, cy, P, st, el) => {
+      const pairs = 22;
+      for (let i = 0; i < pairs; i++) {
+        const u = (i / (pairs - 1)) * 2 - 1;
+        const y = cy + u * R * 0.82;
+        const ph = u * 3.8 + t * 2.4;
+        const x1 = cx + Math.sin(ph) * R * 0.46, x2 = cx + Math.sin(ph + Math.PI) * R * 0.46;
+        ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke();
+        drawOrb(x1, y, R * 0.025 * (0.8 + 0.25 * Math.cos(ph)), P[0], 0, true);
+        drawOrb(x2, y, R * 0.025 * (0.8 - 0.25 * Math.cos(ph)), P[2], 0, true);
+      }
+      if (Math.floor(t * 2.6) !== st.tick) { st.tick = Math.floor(t * 2.6); Sound.pluck((st.tick % 9) / 9, Math.sin(t * 2), 0.7, el); }
+    }],
+    ['27 · Lorenz Strange Attractor', (t, R, cx, cy, P, st, el) => {
+      if (!st.pts) { st.pts = []; st.x = 0.1; st.y = 0; st.z = 0; }
+      for (let s = 0; s < 5; s++) {
+        const dx = 10 * (st.y - st.x) * 0.008;
+        const dy = (st.x * (28 - st.z) - st.y) * 0.008;
+        const dz = (st.x * st.y - (8 / 3) * st.z) * 0.008;
+        st.x += dx; st.y += dy; st.z += dz;
+        st.pts.push([st.x * R * 0.036, (st.z - 25) * R * 0.032]);
+        if (st.pts.length > 260) st.pts.shift();
+      }
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      for (let i = 1; i < st.pts.length; i++) {
+        ctx.strokeStyle = P[Math.floor((i / st.pts.length) * 3.99) % P.length];
+        ctx.globalAlpha = (i / st.pts.length) * 0.8; ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.moveTo(cx + st.pts[i - 1][0], cy + st.pts[i - 1][1]); ctx.lineTo(cx + st.pts[i][0], cy + st.pts[i][1]); ctx.stroke();
+      }
+      ctx.restore();
+      const head = st.pts[st.pts.length - 1];
+      drawOrb(cx + head[0], cy + head[1], R * 0.03, '#ffffff', 0.3, true);
+      if (Math.floor(t * 3.2) !== st.tick) { st.tick = Math.floor(t * 3.2); Sound.pluck(Math.min(1, Math.abs(head[1]) / R), head[0] / R, 0.7, el); }
+    }],
+    ['28 · Rössler Chaotic Ribbon', (t, R, cx, cy, P, st, el) => {
+      if (!st.pts) { st.pts = []; st.x = 1; st.y = 1; st.z = 1; }
+      for (let s = 0; s < 6; s++) {
+        const dx = (-st.y - st.z) * 0.025;
+        const dy = (st.x + 0.2 * st.y) * 0.025;
+        const dz = (0.2 + st.z * (st.x - 5.7)) * 0.025;
+        st.x += dx; st.y += dy; st.z += dz;
+        st.pts.push([st.x * R * 0.065, st.y * R * 0.065 - st.z * R * 0.015]);
+        if (st.pts.length > 280) st.pts.shift();
+      }
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      for (let i = 1; i < st.pts.length; i++) {
+        ctx.strokeStyle = P[Math.floor((i / st.pts.length) * 3.99) % P.length];
+        ctx.globalAlpha = (i / st.pts.length) * 0.8; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.moveTo(cx + st.pts[i - 1][0], cy + st.pts[i - 1][1]); ctx.lineTo(cx + st.pts[i][0], cy + st.pts[i][1]); ctx.stroke();
+      }
+      ctx.restore();
+      const head = st.pts[st.pts.length - 1];
+      drawOrb(cx + head[0], cy + head[1], R * 0.028, '#ffffff', 0.25, true);
+      if (Math.floor(t * 3.0) !== st.tick) { st.tick = Math.floor(t * 3.0); Sound.pluck(Math.min(1, Math.hypot(head[0], head[1]) / R), head[0] / R, 0.68, el); }
+    }],
+    ['29 · Hypnotic Moiré Concentric Grids', (t, R, cx, cy, P, st, el) => {
+      const offX = Math.cos(t * 0.9) * R * 0.22, offY = Math.sin(t * 1.1) * R * 0.22;
+      for (let k = 0; k < 2; k++) {
+        const ox = k === 0 ? offX : -offX, oy = k === 0 ? offY : -offY;
+        ctx.strokeStyle = P[k * 2]; ctx.lineWidth = 2; ctx.globalAlpha = 0.65;
+        for (let r = R * 0.08; r <= R * 0.85; r += R * 0.065) {
+          ctx.beginPath(); ctx.arc(cx + ox, cy + oy, r, 0, TAU); ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
+      if (Math.floor(t * 2.2) !== st.tick) { st.tick = Math.floor(t * 2.2); Sound.pluck(0.5 + 0.4 * Math.sin(t), offX / (R * 0.25), 0.6, el); }
+    }],
+    ['30 · Breathing Flower of Life', (t, R, cx, cy, P, st, el) => {
+      const petals = 12, spread = R * (0.2 + 0.48 * (0.5 - 0.5 * Math.cos(t * 1.5)));
+      const rad = R * 0.34;
+      for (let i = 0; i < petals; i++) {
+        const a = (i / petals) * TAU + t * 0.3;
+        ctx.strokeStyle = P[i % P.length]; ctx.lineWidth = 2.4; ctx.globalAlpha = 0.72;
+        ctx.beginPath(); ctx.arc(cx + Math.cos(a) * spread, cy + Math.sin(a) * spread, rad, 0, TAU); ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      if (Math.floor((t * 1.5) / Math.PI) !== st.tick) { st.tick = Math.floor((t * 1.5) / Math.PI); Sound.pluck((st.tick % 6) / 6, 0, 0.85, el); }
+    }],
+    ['31 · Hyperbolic Poincaré Gear', (t, R, cx, cy, P, st, el) => {
+      drawArenaRing(cx, cy, R, P[0], 0.4);
+      const arms = 8;
+      for (let k = 0; k < arms; k++) {
+        const baseA = (k / arms) * TAU + t * 0.45;
+        for (let j = 1; j <= 10; j++) {
+          const u = j / 10;
+          const a = baseA + Math.sin(t * 2 - u * 3) * 0.45;
+          const rad = R * Math.tanh(u * 1.45);
+          drawOrb(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad, R * 0.032 * (1 - u * 0.55), P[(k + j) % P.length], 0, false);
+        }
+      }
+      if (Math.floor(t * 2.5) !== st.tick) { st.tick = Math.floor(t * 2.5); Sound.pluck((st.tick % 8) / 8, 0, 0.65, el); }
+    }],
+    ['32 · Rotating Polygon Nesting', (t, R, cx, cy, P, st, el) => {
+      for (let s = 3; s <= 11; s++) {
+        const rad = R * ((s - 2) / 9.5);
+        const rot = t * (0.25 + (12 - s) * 0.08) * (s % 2 ? 1 : -1);
+        ctx.strokeStyle = P[s % P.length]; ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        for (let v = 0; v <= s; v++) {
+          const a = (v / s) * TAU + rot;
+          const px = cx + Math.cos(a) * rad, py = cy + Math.sin(a) * rad;
+          if (v === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+      if (Math.floor(t * 2.4) !== st.tick) { st.tick = Math.floor(t * 2.4); Sound.pluck((st.tick % 9) / 9, 0, 0.72, el); }
+    }],
+    ['33 · Fibonacci Galaxy Arms', (t, R, cx, cy, P, st, el) => {
+      const arms = 5, perArm = 26;
+      for (let k = 0; k < arms; k++) for (let j = 0; j < perArm; j++) {
+        const u = j / (perArm - 1);
+        const a = (k / arms) * TAU + u * 4.2 - t * 0.7;
+        const rad = R * (0.08 + 0.84 * u);
+        drawOrb(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad, R * (0.012 + 0.024 * u), P[(k + j) % P.length], 0, false);
+      }
+      if (Math.floor(t * 2.8) !== st.tick) { st.tick = Math.floor(t * 2.8); Sound.pluck((st.tick % 8) / 8, Math.sin(t), 0.65, el); }
+    }],
+    ['34 · Coupled Metronome Sync', (t, R, cx, cy, P, st, el) => {
+      const n = 15, sync = 0.5 - 0.5 * Math.cos(Math.min(Math.PI, t * 0.22));
+      for (let i = 0; i < n; i++) {
+        const u = i / (n - 1);
+        const x = cx + (u * 2 - 1) * R * 0.85;
+        const indPhase = t * (3.2 + i * 0.25);
+        const syncPhase = t * 4.2;
+        const ang = (Math.sin(indPhase) * (1 - sync) + Math.sin(syncPhase) * sync) * 0.75;
+        const len = R * 0.42;
+        const bx = x + Math.sin(ang) * len, by = cy + R * 0.25 - Math.cos(ang) * len;
+        ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(x, cy + R * 0.25); ctx.lineTo(bx, by); ctx.stroke();
+        drawOrb(bx, by, R * 0.025, P[i % P.length], 0, true);
+      }
+      if (Math.floor((t * 4.2) / Math.PI) !== st.tick) { st.tick = Math.floor((t * 4.2) / Math.PI); Sound.pluck(0.35 + sync * 0.5, 0, 0.8, el); }
+    }],
+    ['35 · Rolling Cycloid Gear Wheel', (t, R, cx, cy, P, st, el) => {
+      drawArenaRing(cx, cy, R * 0.9, P[1], 0.35);
+      const rInner = R * 0.3, centerDist = R * 0.9 - rInner;
+      const orbAngle = t * 1.1;
+      const gx = cx + Math.cos(orbAngle) * centerDist, gy = cy + Math.sin(orbAngle) * centerDist;
+      drawArenaRing(gx, gy, rInner, P[2], 0.5);
+      const spokes = 6;
+      for (let k = 0; k < spokes; k++) {
+        const sa = -orbAngle * 2 + (k / spokes) * TAU;
+        const px = gx + Math.cos(sa) * rInner * 0.88, py = gy + Math.sin(sa) * rInner * 0.88;
+        drawOrb(px, py, R * 0.026, P[k % P.length], 0, true);
+      }
+      if (Math.floor((orbAngle * 3) / Math.PI) !== st.tick) { st.tick = Math.floor((orbAngle * 3) / Math.PI); Sound.pluck((st.tick % 6) / 6, Math.cos(orbAngle), 0.75, el); }
+    }]
+  ];
+
+  for (const [name, fn] of LATTICE_DEFS) {
+    SIMULATIONS.push({
+      name,
+      duration: 16,
+      init() { this.tick = -1; this.turns = []; this.flash = []; this.pts = null; },
+      update() {},
+      draw(R, cx, cy, P, elapsed) { fn(elapsed, R, cx, cy, P, this, elapsed); }
+    });
+  }
+
+  // Helper factory for 15 stateful physics & particle simulations (36..50)
+  function makePhysicsSim(name, cfg) {
+    return {
+      name,
+      duration: 18,
+      init(R, P) { cfg.init(this, R, P); },
+      update(dt, R, cx, cy, P, elapsed) { cfg.update(this, dt, R, cx, cy, P, elapsed); },
+      draw(R, cx, cy, P, elapsed) { cfg.draw(this, R, cx, cy, P, elapsed); }
+    };
+  }
+
+  // 36 · Bouncing Gravity Arena (Escalating Pitch)
+  SIMULATIONS.push(makePhysicsSim('36 · Accelerating Gravity Arena', {
+    init(st, R) { st.b = { x: 0, y: -R * 0.4, vx: R * 0.55, vy: 0, r: R * 0.055, flash: 0 }; },
+    update(st, dt, R, cx, cy, P, el) {
+      const b = st.b; b.vy += R * 1.3 * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.flash = Math.max(0, b.flash - dt * 5);
+      const d = Math.hypot(b.x, b.y);
+      if (d + b.r > R) {
+        const nx = b.x / d, ny = b.y / d, dot = b.vx * nx + b.vy * ny;
+        b.x = nx * (R - b.r); b.y = ny * (R - b.r);
+        b.vx = (b.vx - 2 * dot * nx) * 1.015; b.vy = (b.vy - 2 * dot * ny) * 1.015;
+        b.flash = 1;
+        Sound.pluck(Math.min(1, Math.hypot(b.vx, b.vy) / (R * 2.5)), b.x / R, 0.85, el);
+        spawnSparks(cx + nx * R, cy + ny * R, P[0], 8, 140);
+      }
+    },
+    draw(st, R, cx, cy, P) { drawArenaRing(cx, cy, R, P[0], 0.55); drawOrb(cx + st.b.x, cy + st.b.y, st.b.r, P[1], st.b.flash, true); }
+  }));
+
+  // 37 · Growing Orb Fill
+  SIMULATIONS.push(makePhysicsSim('37 · Growing Orb Arena Fill', {
+    init(st, R) { st.b = { x: R * 0.2, y: 0, vx: R * 0.7, vy: R * 0.5, r: R * 0.04, flash: 0 }; },
+    update(st, dt, R, cx, cy, P, el) {
+      const b = st.b; b.x += b.vx * dt; b.y += b.vy * dt; b.flash = Math.max(0, b.flash - dt * 5);
+      const d = Math.hypot(b.x, b.y);
+      if (d + b.r > R && b.r < R * 0.94) {
+        const nx = b.x / d, ny = b.y / d, dot = b.vx * nx + b.vy * ny;
+        b.r = Math.min(R * 0.94, b.r + R * 0.016);
+        b.x = nx * (R - b.r); b.y = ny * (R - b.r);
+        b.vx -= 2 * dot * nx; b.vy -= 2 * dot * ny; b.flash = 1;
+        Sound.pluck(b.r / R, b.x / R, 0.9, el);
+        spawnSparks(cx + nx * R, cy + ny * R, P[2], 6, 110);
+      }
+    },
+    draw(st, R, cx, cy, P) { drawArenaRing(cx, cy, R, P[2], 0.55); drawOrb(cx + st.b.x, cy + st.b.y, st.b.r, P[0], st.b.flash, true); }
+  }));
+
+  // 38 · Shrinking Box Trap
+  SIMULATIONS.push(makePhysicsSim('38 · Shrinking Box Compression', {
+    init(st, R) { st.box = R * 0.85; st.b = { x: 0, y: 0, vx: R * 0.9, vy: R * 0.65, r: R * 0.04, flash: 0 }; },
+    update(st, dt, R, cx, cy, P, el) {
+      st.box = Math.max(R * 0.14, st.box - R * 0.036 * dt);
+      const b = st.b, lim = st.box - b.r;
+      b.x += b.vx * dt; b.y += b.vy * dt; b.flash = Math.max(0, b.flash - dt * 6);
+      if (Math.abs(b.x) > lim) { b.x = Math.sign(b.x) * lim; b.vx *= -1; b.flash = 1; Sound.pluck(1 - st.box / R, b.x / R, 0.75, el); }
+      if (Math.abs(b.y) > lim) { b.y = Math.sign(b.y) * lim; b.vy *= -1; b.flash = 1; Sound.pluck(1 - st.box / R, b.x / R, 0.75, el); }
+    },
+    draw(st, R, cx, cy, P) {
+      ctx.strokeStyle = P[1]; ctx.lineWidth = 3;
+      ctx.strokeRect(cx - st.box, cy - st.box, st.box * 2, st.box * 2);
+      drawOrb(cx + st.b.x, cy + st.b.y, st.b.r, P[3], st.b.flash, true);
+    }
+  }));
+
+  // 39 · Brick Breaker Ring Sweep
+  SIMULATIONS.push(makePhysicsSim('39 · Orbital Brick Shatter', {
+    init(st, R, P) {
+      st.bricks = [];
+      for (let ring = 0; ring < 3; ring++) for (let k = 0; k < 16; k++) {
+        st.bricks.push({ a: (k / 16) * TAU, r: R * (0.62 + ring * 0.13), alive: true, col: P[(ring + k) % P.length] });
+      }
+      st.b = { x: 0, y: 0, vx: R * 0.85, vy: R * 0.65, r: R * 0.03 };
+    },
+    update(st, dt, R, cx, cy, P, el) {
+      const b = st.b; b.x += b.vx * dt; b.y += b.vy * dt;
+      const d = Math.hypot(b.x, b.y);
+      if (d + b.r > R) { const nx = b.x / d, ny = b.y / d, dot = b.vx * nx + b.vy * ny; b.x = nx * (R - b.r); b.y = ny * (R - b.r); b.vx -= 2 * dot * nx; b.vy -= 2 * dot * ny; }
+      for (const br of st.bricks) {
+        if (!br.alive) continue;
+        const bx = Math.cos(br.a) * br.r, by = Math.sin(br.a) * br.r;
+        if (Math.hypot(b.x - bx, b.y - by) < b.r + R * 0.045) {
+          br.alive = false; b.vx *= -1;
+          Sound.pluck(br.r / R, bx / R, 0.85, el);
+          spawnSparks(cx + bx, cy + by, br.col, 10, 140);
+        }
+      }
+    },
+    draw(st, R, cx, cy, P) {
+      drawArenaRing(cx, cy, R, '#ffffff', 0.16);
+      for (const br of st.bricks) if (br.alive) drawOrb(cx + Math.cos(br.a) * br.r, cy + Math.sin(br.a) * br.r, R * 0.035, br.col, 0, false);
+      drawOrb(cx + st.b.x, cy + st.b.y, st.b.r, '#ffffff', 0.3, true);
+    }
+  }));
+
+  // 40 · Newton's Cradle Wave
+  SIMULATIONS.push(makePhysicsSim('40 · Harmonic Newton Cradle', {
+    init(st, R) { st.n = 9; st.lastSide = 0; },
+    update(st, dt, R, cx, cy, P, el) {
+      const s = Math.sin(el * 3.8);
+      const side = s > 0 ? 1 : -1;
+      if (side !== st.lastSide) { st.lastSide = side; Sound.pluck(side > 0 ? 0.75 : 0.35, side * 0.5, 0.9, el); }
+    },
+    draw(st, R, cx, cy, P, el) {
+      const r = R * 0.065, s = Math.sin(el * 3.8);
+      for (let i = 0; i < st.n; i++) {
+        let ang = 0;
+        if (i === 0 && s < 0) ang = s * 0.85;
+        if (i === st.n - 1 && s > 0) ang = s * 0.85;
+        const ax = cx + (i - (st.n - 1) / 2) * r * 2.05, ay = cy - R * 0.45;
+        const bx = ax + Math.sin(ang) * R * 0.65, by = ay + Math.cos(ang) * R * 0.65;
+        ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+        drawOrb(bx, by, r, P[i % P.length], Math.abs(ang) > 0.1 ? 0.3 : 0, true);
+      }
+    }
+  }));
+
+  // 41 · Three-Body Figure-8 Choreography
+  SIMULATIONS.push(makePhysicsSim('41 · Three-Body Figure-8 Orbit', {
+    init(st) {
+      st.bodies = [
+        { x: -0.97000436, y: 0.24308753, vx: 0.466203685, vy: 0.43236573, tr: [] },
+        { x: 0.97000436, y: -0.24308753, vx: 0.466203685, vy: 0.43236573, tr: [] },
+        { x: 0, y: 0, vx: -0.93240737, vy: -0.86473146, tr: [] }
+      ];
+      st.tick = -1;
+    },
+    update(st, dt, R, cx, cy, P, el) {
+      const sub = 8, h = 0.012;
+      for (let s = 0; s < sub; s++) {
+        for (let i = 0; i < 3; i++) {
+          let ax = 0, ay = 0;
+          for (let j = 0; j < 3; j++) if (i !== j) {
+            const dx = st.bodies[j].x - st.bodies[i].x, dy = st.bodies[j].y - st.bodies[i].y;
+            const d3 = Math.pow(dx * dx + dy * dy + 0.001, 1.5);
+            ax += dx / d3; ay += dy / d3;
+          }
+          st.bodies[i].vx += ax * h; st.bodies[i].vy += ay * h;
+        }
+        for (const b of st.bodies) { b.x += b.vx * h; b.y += b.vy * h; }
+      }
+      for (const b of st.bodies) { b.tr.push([b.x * R * 0.65, b.y * R * 0.65]); if (b.tr.length > 55) b.tr.shift(); }
+      if (Math.floor(el * 2.4) !== st.tick) { st.tick = Math.floor(el * 2.4); Sound.pluck((st.tick % 6) / 6, 0, 0.7, el); }
+    },
+    draw(st, R, cx, cy, P) {
+      st.bodies.forEach((b, idx) => {
+        ctx.strokeStyle = P[idx]; ctx.lineWidth = 2.5; ctx.globalAlpha = 0.6;
+        ctx.beginPath(); b.tr.forEach((p, k) => k ? ctx.lineTo(cx + p[0], cy + p[1]) : ctx.moveTo(cx + p[0], cy + p[1])); ctx.stroke();
+        ctx.globalAlpha = 1;
+        const head = b.tr[b.tr.length - 1];
+        if (head) drawOrb(cx + head[0], cy + head[1], R * 0.036, P[idx], 0.2, true);
+      });
+    }
+  }));
+
+  // 42 · Double Chaotic Pendulum
+  SIMULATIONS.push(makePhysicsSim('42 · Double Chaotic Pendulum', {
+    init(st) { st.a1 = Math.PI * 0.75; st.a2 = Math.PI * 0.9; st.v1 = 0; st.v2 = 0; st.tr = []; st.tick = -1; },
+    update(st, dt, R, cx, cy, P, el) {
+      const g = 9.8, h = 0.025;
+      for (let s = 0; s < 3; s++) {
+        const d = st.a1 - st.a2, den = 3 - Math.cos(2 * d);
+        const acc1 = (-g * 3 * Math.sin(st.a1) - g * Math.sin(st.a1 - 2 * st.a2) - 2 * Math.sin(d) * (st.v2 * st.v2 + st.v1 * st.v1 * Math.cos(d))) / den;
+        const acc2 = (2 * Math.sin(d) * (st.v1 * st.v1 * 2 + g * 2 * Math.cos(st.a1) + st.v2 * st.v2 * Math.cos(d))) / den;
+        st.v1 += acc1 * h; st.v2 += acc2 * h; st.a1 += st.v1 * h; st.a2 += st.v2 * h;
+      }
+      const l = R * 0.42, x1 = Math.sin(st.a1) * l, y1 = Math.cos(st.a1) * l;
+      st.p1 = [x1, y1]; st.p2 = [x1 + Math.sin(st.a2) * l, y1 + Math.cos(st.a2) * l];
+      st.tr.push(st.p2); if (st.tr.length > 90) st.tr.shift();
+      if (Math.floor(el * 3.1) !== st.tick) { st.tick = Math.floor(el * 3.1); Sound.pluck(Math.min(1, Math.abs(st.v2) / 8), st.p2[0] / R, 0.75, el); }
+    },
+    draw(st, R, cx, cy, P) {
+      if (!st.p1) return;
+      ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.strokeStyle = P[2]; ctx.lineWidth = 2.4;
+      ctx.beginPath(); st.tr.forEach((p, i) => i ? ctx.lineTo(cx + p[0], cy + p[1]) : ctx.moveTo(cx + p[0], cy + p[1])); ctx.stroke(); ctx.restore();
+      ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + st.p1[0], cy + st.p1[1]); ctx.lineTo(cx + st.p2[0], cy + st.p2[1]); ctx.stroke();
+      drawOrb(cx + st.p1[0], cy + st.p1[1], R * 0.028, P[0], 0, true);
+      drawOrb(cx + st.p2[0], cy + st.p2[1], R * 0.034, P[1], 0.25, true);
+    }
+  }));
+
+  // 43 · Boid Swarm Flocking
+  SIMULATIONS.push(makePhysicsSim('43 · Harmonic Boid Flocking', {
+    init(st, R, P) {
+      st.boids = Array.from({ length: 42 }, (_, i) => ({
+        x: (Math.random() - 0.5) * R, y: (Math.random() - 0.5) * R,
+        vx: Math.cos(i) * R * 0.5, vy: Math.sin(i) * R * 0.5, col: P[i % P.length]
+      }));
+      st.tick = -1;
+    },
+    update(st, dt, R, cx, cy, P, el) {
+      for (const b of st.boids) {
+        let ax = -b.x * 0.8, ay = -b.y * 0.8;
+        for (const o of st.boids) {
+          const dx = o.x - b.x, dy = o.y - b.y, d = Math.hypot(dx, dy);
+          if (d > 0 && d < R * 0.25) { ax += (o.vx - b.vx) * 0.06 - (dx / d) * 18; ay += (o.vy - b.vy) * 0.06 - (dy / d) * 18; }
+        }
+        b.vx += ax * dt; b.vy += ay * dt;
+        const spd = Math.hypot(b.vx, b.vy) || 1, tgt = R * 0.65;
+        b.vx = (b.vx / spd) * tgt; b.vy = (b.vy / spd) * tgt;
+        b.x += b.vx * dt; b.y += b.vy * dt;
+      }
+      if (Math.floor(el * 2.5) !== st.tick) { st.tick = Math.floor(el * 2.5); Sound.pluck((st.tick % 8) / 8, Math.sin(el), 0.6, el); }
+    },
+    draw(st, R, cx, cy, P) {
+      drawArenaRing(cx, cy, R, P[1], 0.25);
+      for (const b of st.boids) drawOrb(cx + b.x, cy + b.y, R * 0.022, b.col, 0, false);
+    }
+  }));
+
+  // 44 · Magnetic Dipole Orbiters
+  SIMULATIONS.push(makePhysicsSim('44 · Magnetic Dipole Slingshot', {
+    init(st, R, P) {
+      st.orbs = Array.from({ length: 14 }, (_, i) => ({
+        x: Math.cos(i) * R * 0.7, y: Math.sin(i) * R * 0.7,
+        vx: -Math.sin(i) * R * 0.45, vy: Math.cos(i) * R * 0.45, col: P[i % P.length]
+      }));
+      st.tick = -1;
+    },
+    update(st, dt, R, cx, cy, P, el) {
+      const poles = [[-R * 0.35, 0], [R * 0.35, 0]];
+      for (const o of st.orbs) {
+        for (const [px, py] of poles) {
+          const dx = px - o.x, dy = py - o.y, d2 = dx * dx + dy * dy + R * R * 0.03;
+          o.vx += (dx / Math.sqrt(d2)) * (R * R * 0.55 / d2) * dt;
+          o.vy += (dy / Math.sqrt(d2)) * (R * R * 0.55 / d2) * dt;
+        }
+        o.x += o.vx * dt; o.y += o.vy * dt;
+        if (Math.hypot(o.x, o.y) > R * 0.95) { o.x *= 0.95; o.y *= 0.95; o.vx *= -0.9; o.vy *= -0.9; }
+      }
+      if (Math.floor(el * 3.0) !== st.tick) { st.tick = Math.floor(el * 3.0); Sound.pluck((st.tick % 9) / 9, 0, 0.7, el); }
+    },
+    draw(st, R, cx, cy, P) {
+      drawOrb(cx - R * 0.35, cy, R * 0.045, '#ffffff', 0.5, true);
+      drawOrb(cx + R * 0.35, cy, R * 0.045, '#ffffff', 0.5, true);
+      for (const o of st.orbs) drawOrb(cx + o.x, cy + o.y, R * 0.025, o.col, 0, true);
+    }
+  }));
+
+  // 45 · Elastic Chain Spring Bridge
+  SIMULATIONS.push(makePhysicsSim('45 · Plucked Elastic String', {
+    init(st) { st.n = 24; st.y = new Float32Array(st.n); st.v = new Float32Array(st.n); st.tick = -1; },
+    update(st, dt, R, cx, cy, P, el) {
+      if (Math.floor(el * 0.85) !== st.tick) {
+        st.tick = Math.floor(el * 0.85);
+        const idx = 4 + (st.tick * 5) % (st.n - 8);
+        st.v[idx] = (st.tick % 2 ? 1 : -1) * R * 6.5;
+        Sound.pluck(idx / st.n, (idx / st.n) * 2 - 1, 0.95, el);
+      }
+      for (let step = 0; step < 4; step++) {
+        for (let i = 1; i < st.n - 1; i++) {
+          const f = (st.y[i - 1] + st.y[i + 1] - 2 * st.y[i]) * 260;
+          st.v[i] = (st.v[i] + f * dt * 0.25) * 0.992;
+        }
+        for (let i = 1; i < st.n - 1; i++) st.y[i] += st.v[i] * dt * 0.25;
+      }
+    },
+    draw(st, R, cx, cy, P) {
+      for (let i = 0; i < st.n; i++) {
+        const x = cx + ((i / (st.n - 1)) * 2 - 1) * R * 0.88;
+        drawOrb(x, cy + st.y[i], R * 0.024, P[i % P.length], Math.min(1, Math.abs(st.y[i]) / (R * 0.25)), true);
+      }
+    }
+  }));
+
+  // 46 · Spiral Vortex Accretion
+  SIMULATIONS.push(makePhysicsSim('46 · Spiral Accretion Black Hole', {
+    init(st, R, P) {
+      st.pts = Array.from({ length: 65 }, (_, i) => ({ a: Math.random() * TAU, r: R * (0.2 + Math.random() * 0.75), col: P[i % P.length] }));
+      st.tick = -1;
+    },
+    update(st, dt, R, cx, cy, P, el) {
+      for (const p of st.pts) {
+        p.a += (R / (p.r + R * 0.15)) * 1.4 * dt;
+        p.r -= R * 0.16 * dt;
+        if (p.r < R * 0.09) {
+          p.r = R * 0.92;
+          Sound.pluck(0.75, Math.cos(p.a), 0.55, el);
+        }
+      }
+    },
+    draw(st, R, cx, cy, P) {
+      drawOrb(cx, cy, R * 0.085, '#ffffff', 0.4, true);
+      for (const p of st.pts) drawOrb(cx + Math.cos(p.a) * p.r, cy + Math.sin(p.a) * p.r, R * 0.02 * (p.r / R + 0.3), p.col, 0, false);
+    }
+  }));
+
+  // 47 · Galton Board Bell Curve
+  SIMULATIONS.push(makePhysicsSim('47 · Galton Normal Distribution', {
+    init(st, R, P) {
+      st.bins = new Float32Array(13);
+      st.balls = []; st.timer = 0; st.col = P[0];
+    },
+    update(st, dt, R, cx, cy, P, el) {
+      st.timer -= dt;
+      if (st.timer <= 0) {
+        st.timer = 0.16;
+        st.balls.push({ x: (Math.random() - 0.5) * 8, y: -R * 0.85, vy: 0, col: P[Math.floor(el * 3) % P.length] });
+      }
+      for (let i = st.balls.length - 1; i >= 0; i--) {
+        const b = st.balls[i];
+        b.vy += R * 1.6 * dt; b.y += b.vy * dt; b.x += (Math.random() - 0.5) * R * 1.5 * dt;
+        if (b.y > R * 0.55) {
+          const bin = Math.max(0, Math.min(12, Math.floor(((b.x / (R * 0.75)) + 1) * 6.5)));
+          st.bins[bin] = Math.min(R * 0.65, st.bins[bin] + R * 0.022);
+          Sound.pluck(bin / 12, (bin / 6) - 1, 0.65, el);
+          st.balls.splice(i, 1);
+        }
+      }
+    },
+    draw(st, R, cx, cy, P) {
+      for (let i = 0; i < 13; i++) {
+        const bx = cx + ((i - 6) / 6.5) * R * 0.75;
+        ctx.fillStyle = P[i % P.length];
+        ctx.fillRect(bx - R * 0.04, cy + R * 0.8 - st.bins[i], R * 0.08, st.bins[i]);
+      }
+      for (const b of st.balls) drawOrb(cx + b.x, cy + b.y, R * 0.022, b.col, 0.2, true);
+    }
+  }));
+
+  // 48 · Fractal Tree Wind Sway
+  SIMULATIONS.push(makePhysicsSim('48 · Harmonic Fractal Tree', {
+    init(st) { st.tick = -1; },
+    update(st, dt, R, cx, cy, P, el) {
+      if (Math.floor(el * 2.0) !== st.tick) { st.tick = Math.floor(el * 2.0); Sound.pluck((st.tick % 7) / 7, Math.sin(el), 0.65, el); }
+    },
+    draw(st, R, cx, cy, P, el) {
+      const branch = (x, y, len, ang, depth) => {
+        if (depth === 0) return;
+        const nx = x + Math.cos(ang) * len, ny = y + Math.sin(ang) * len;
+        ctx.strokeStyle = P[depth % P.length]; ctx.lineWidth = depth * 1.1;
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(nx, ny); ctx.stroke();
+        const spread = 0.42 + 0.16 * Math.sin(el * 1.6 + depth);
+        branch(nx, ny, len * 0.74, ang - spread, depth - 1);
+        branch(nx, ny, len * 0.74, ang + spread, depth - 1);
+      };
+      branch(cx, cy + R * 0.82, R * 0.36, -HP + Math.sin(el * 0.9) * 0.08, 7);
+    }
+  }));
+
+  // 49 · Laser Prism Reflections
+  SIMULATIONS.push(makePhysicsSim('49 · Laser Prism Reflection', {
+    init(st, R) { st.a = 0.37; st.tick = -1; },
+    update(st, dt, R, cx, cy, P, el) {
+      st.a += 0.14 * dt;
+      if (Math.floor(el * 3.0) !== st.tick) { st.tick = Math.floor(el * 3.0); Sound.pluck((st.tick % 8) / 8, Math.sin(st.a * 5), 0.65, el); }
+    },
+    draw(st, R, cx, cy, P) {
+      drawArenaRing(cx, cy, R, P[0], 0.45);
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      let ang = 0;
+      for (let i = 0; i < 28; i++) {
+        const next = ang + Math.PI - st.a;
+        ctx.strokeStyle = P[i % P.length]; ctx.globalAlpha = 0.65; ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.moveTo(cx + Math.cos(ang) * R, cy + Math.sin(ang) * R);
+        ctx.lineTo(cx + Math.cos(next) * R, cy + Math.sin(next) * R); ctx.stroke();
+        ang = next;
+      }
+      ctx.restore();
+    }
+  }));
+
+  // 50 · Supernova Shockwave Pulse
+  SIMULATIONS.push(makePhysicsSim('50 · Supernova Harmonic Finale', {
+    init(st, R, P) {
+      st.waves = []; st.tick = -1;
+      st.stars = Array.from({ length: 80 }, (_, i) => ({ a: i * GA, r: R * (0.1 + 0.82 * Math.sqrt(i / 80)), col: P[i % P.length] }));
+    },
+    update(st, dt, R, cx, cy, P, el) {
+      if (Math.floor(el * 1.4) !== st.tick) {
+        st.tick = Math.floor(el * 1.4);
+        st.waves.push({ r: 0, col: P[st.tick % P.length] });
+        Sound.shatter(0, 0.7);
+        Sound.pluck((st.tick % 8) / 8, 0, 1, el);
+        triggerJuice(4.5, 0);
+      }
+      for (let i = st.waves.length - 1; i >= 0; i--) {
+        st.waves[i].r += R * 0.75 * dt;
+        if (st.waves[i].r > R) st.waves.splice(i, 1);
+      }
+    },
+    draw(st, R, cx, cy, P) {
+      for (const w of st.waves) {
+        ctx.strokeStyle = w.col; ctx.lineWidth = 3.5; ctx.globalAlpha = 1 - w.r / R;
+        ctx.beginPath(); ctx.arc(cx, cy, w.r, 0, TAU); ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      for (const s of st.stars) {
+        let boost = 0;
+        for (const w of st.waves) if (Math.abs(w.r - s.r) < R * 0.08) boost = 1;
+        drawOrb(cx + Math.cos(s.a) * s.r, cy + Math.sin(s.a) * s.r, R * 0.022 * (1 + boost * 0.6), s.col, boost, boost > 0);
+      }
+    }
+  }));
+
+  /* =========================================================================
+     5. MAIN LOOP & SCENE ORCHESTRATOR
+     ========================================================================= */
+  let simIdx = 0, simElapsed = 0, totalElapsed = 0, prevTime = performance.now();
+
+  function loadSim(index) {
+    simIdx = ((index % SIMULATIONS.length) + SIMULATIONS.length) % SIMULATIONS.length;
+    simElapsed = 0;
+    sparks.length = 0;
+    const R = Math.min(W, H) * 0.4;
+    const P = PALETTES[simIdx % PALETTES.length];
+    SIMULATIONS[simIdx].init(R, P);
+    titleEl.textContent = `${SIMULATIONS[simIdx].name} (${simIdx + 1}/${SIMULATIONS.length})`;
+  }
+
+  document.getElementById('next-btn').addEventListener('click', e => { e.stopPropagation(); Sound.unlock(); loadSim(simIdx + 1); });
+  document.getElementById('prev-btn').addEventListener('click', e => { e.stopPropagation(); Sound.unlock(); loadSim(simIdx - 1); });
+  window.addEventListener('keydown', e => {
+    if (e.key === 'ArrowRight') loadSim(simIdx + 1);
+    if (e.key === 'ArrowLeft') loadSim(simIdx - 1);
+  });
+
+  loadSim(0);
+
+  function frame(now) {
+    const rawDt = Math.min(0.05, (now - prevTime) / 1000);
+    prevTime = now;
+
+    if (hitStop > 0) { hitStop -= rawDt; requestAnimationFrame(frame); return; }
+
+    simElapsed += rawDt;
+    totalElapsed += rawDt;
+
+    const currentSim = SIMULATIONS[simIdx];
+    if (simElapsed >= currentSim.duration) loadSim(simIdx + 1);
+
+    const R = Math.min(W, H) * 0.4;
+    const P = PALETTES[simIdx % PALETTES.length];
+
+    if (shakeMag > 0.05) {
+      shakeX = (Math.random() - 0.5) * 2 * shakeMag;
+      shakeY = (Math.random() - 0.5) * 2 * shakeMag;
+      shakeMag *= Math.pow(0.04, rawDt);
+    } else {
+      shakeX = 0; shakeY = 0; shakeMag = 0;
+    }
+
+    const cx = W * 0.5 + shakeX;
+    const cy = H * 0.5 + shakeY;
+
+    drawBackground();
+    currentSim.update(rawDt, R, cx, cy, P, totalElapsed);
+    currentSim.draw(R, cx, cy, P, simElapsed);
+    updateAndDrawSparks(rawDt);
+
+    const fade = Math.min(1, simElapsed / 0.65, (currentSim.duration - simElapsed) / 0.65);
+    if (fade < 1) {
+      ctx.fillStyle = `rgba(6, 6, 12, ${1 - Math.max(0, fade)})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

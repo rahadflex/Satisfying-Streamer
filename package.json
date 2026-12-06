@@ -1,0 +1,26 @@
+{
+  "name": "satisfying-streamer",
+  "version": "1.0.0",
+  "description": "Turns the harmonic simulations page into a video and live streams it to YouTube",
+  "main": "main.js",
+  "author": "you",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win portable"
+  },
+  "dependencies": {
+    "ffmpeg-static": "5.2.0"
+  },
+  "devDependencies": {
+    "electron": "33.2.0",
+    "electron-builder": "25.1.8"
+  },
+  "build": {
+    "appId": "com.satisfying.streamer",
+    "productName": "Satisfying Streamer",
+    "files": ["main.js", "page-preload.js", "ui-preload.js", "index.html", "harmonic_50_simulations.html", "package.json"],
+    "asarUnpack": ["node_modules/ffmpeg-static/**"],
+    "win": { "target": "portable" },
+    "portable": { "artifactName": "SatisfyingStreamer.exe" }
+  }
+}
