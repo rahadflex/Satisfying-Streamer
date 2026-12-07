@@ -72,6 +72,10 @@
   <div><label>How to connect</label><select id="smode"><option value="auto">Automatic (YouTube account)</option><option value="manual">Manual stream key</option></select></div>
   <div><label>Live privacy</label><select id="privacy"><option value="public">Public</option><option value="unlisted">Unlisted</option><option value="private">Private</option></select></div>
 </div>
+<div class="row">
+  <div><label>Capture mode</label><select id="capture"><option value="fast">Fast (GPU, low CPU - recommended)</option><option value="compat">Compatible (slower, safest)</option></select></div>
+  <div><label>Frames per second</label><select id="fps"><option value="30">30 fps</option><option value="60">60 fps (strong PC)</option></select></div>
+</div>
 <div id="keyRow"><label>YouTube stream key</label>
 <div class="row"><div style="flex:4"><input type="password" id="key" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx"></div>
 <div><button id="show" style="width:100%">Show</button></div></div></div>
@@ -87,6 +91,7 @@
 <div class="chk"><input type="checkbox" id="auto"><span>Start the live automatically when this app opens</span></div>
 
 <div class="btns">
+  <button id="check" class="go">Check setup</button>
   <button id="test">Test (30 sec video)</button>
   <button id="live">Go Live</button>
   <button id="stop" disabled>Stop</button>
@@ -127,6 +132,7 @@
 </div>
 
 <h2>Log</h2>
+<div class="row" style="margin-bottom:6px"><button id="copylog">Copy log</button><button id="showlog">Open log folder</button></div>
 <textarea id="log" readonly></textarea>
 
 <script>
@@ -261,7 +267,7 @@ $('smode').onchange = updateMode;
 const cfg = () => ({
   key: $('key').value, res: $('res').value, fps: 30, bitrate: +$('bitrate').value || 4500,
   autostart: $('auto').checked, files, hours: +$('hours').value, switchMin: +$('switchMin').value || 30,
-  mode: $('smode').value, privacy: $('privacy').value, makePublic: $('pub').checked, postMsg: $('postmsg').value,
+  mode: $('smode').value, capture: $('capture').value, fps: +$('fps').value || 30, privacy: $('privacy').value, makePublic: $('pub').checked, postMsg: $('postmsg').value,
   videoMinutes: +$('vmin').value, shortSeconds: +$('ssec').value,
   upload: $('upload').checked, uploadPrivacy: $('uprivacy').value,
   clientId: $('cid').value, clientSecret: $('csec').value,
@@ -270,7 +276,7 @@ const cfg = () => ({
 api.getSettings().then(s => {
   $('key').value = s.key; $('res').value = s.res; $('bitrate').value = s.bitrate;
   $('auto').checked = s.autostart; $('hours').value = s.hours; $('switchMin').value = s.switchMin;
-  $('smode').value = s.mode; $('privacy').value = s.privacy; $('pub').checked = s.makePublic;
+  $('smode').value = s.mode; $('capture').value = s.capture; $('fps').value = String(s.fps); $('privacy').value = s.privacy; $('pub').checked = s.makePublic;
   $('postmsg').value = s.postMsg; $('vmin').value = s.videoMinutes; $('ssec').value = s.shortSeconds;
   $('upload').checked = s.upload; $('uprivacy').value = s.uploadPrivacy;
   $('cid').value = s.clientId; $('csec').value = s.clientSecret;
@@ -282,6 +288,9 @@ $('res').onchange = () => { $('bitrate').value = $('res').value === '1080' ? 680
 $('show').onclick = () => { const k = $('key'); k.type = k.type === 'password' ? 'text' : 'password'; };
 $('live').onclick = () => { show('live'); api.start(cfg(), 'live'); };
 $('test').onclick = () => api.start(cfg(), 'test');
+$('check').onclick = () => api.start(cfg(), 'check');
+$('copylog').onclick = () => { const l = $('log'); l.select(); document.execCommand('copy'); l.blur(); const o = $('copylog').textContent; $('copylog').textContent = 'Copied!'; setTimeout(() => $('copylog').textContent = o, 1200); };
+$('showlog').onclick = () => api.showLog();
 $('mkvideo').onclick = () => { show('video'); api.start(cfg(), 'video'); };
 $('mkshort').onclick = () => { show('short'); api.start(cfg(), 'short'); };
 $('stop').onclick = () => api.stop();
@@ -295,11 +304,11 @@ $('chatmsg').addEventListener('keydown', e => { if (e.key === 'Enter') $('chatse
 /* ---------- events from the app ---------- */
 function addChat(a, t) { const c = $('chat'); c.value += a + ': ' + t + '\n'; c.scrollTop = c.scrollHeight; }
 api.onLog(m => { const l = $('log'); l.value += m + '\n'; l.scrollTop = l.scrollHeight; });
-const labels = { idle: 'Ready', starting: 'Starting...', live: '🔴 LIVE', testing: '⏺ Recording test...', recording: '⏺ Recording...', uploading: '⬆ Uploading...' };
+const labels = { idle: 'Ready', starting: 'Starting...', live: '🔴 LIVE', testing: '⏺ Recording test...', recording: '⏺ Recording...', checking: '🔍 Checking...', uploading: '⬆ Uploading...' };
 api.onStatus(s => {
   $('st').textContent = labels[s] || s;
   const busy = s !== 'idle';
-  ['live', 'test', 'mkvideo', 'mkshort'].forEach(id => $(id).disabled = busy);
+  ['live', 'check', 'test', 'mkvideo', 'mkshort'].forEach(id => $(id).disabled = busy);
   $('stop').disabled = !busy || s === 'uploading';
   if (!busy) { $('now').textContent = ''; $('viewers').textContent = ''; }
 });
