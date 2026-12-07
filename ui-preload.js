@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('api', {
   pickFiles: () => ipcRenderer.invoke('pick-files'),
   pathForFile: file => webUtils.getPathForFile(file),
   openStudio: () => ipcRenderer.send('open-studio'),
+  showLog: () => ipcRenderer.send('show-log'),
   ytStatus: (id, secret) => ipcRenderer.invoke('yt-status', id, secret),
   ytLogin: (id, secret) => ipcRenderer.invoke('yt-login', id, secret),
   ytLogout: () => ipcRenderer.invoke('yt-logout'),
