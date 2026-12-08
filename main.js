@@ -1,8 +1,9 @@
 const { app, BrowserWindow, ipcMain, powerSaveBlocker, dialog, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { spawn, spawnSync } = require('child_process');
+const { spawnSync } = require('child_process');
 const yt = require('./youtube');
+const { Pipeline } = require('./pipeline');
 
 let ffmpegPath = require('ffmpeg-static');
 ffmpegPath = ffmpegPath.replace('app.asar', 'app.asar.unpacked');
@@ -11,22 +12,22 @@ app.commandLine.appendSwitch('force-device-scale-factor', '1');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
-app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
-app.commandLine.appendSwitch('ignore-gpu-blocklist');
-app.commandLine.appendSwitch('enable-gpu-rasterization');
 
 const DEFAULT_PAGE = path.join(__dirname, 'harmonic_50_simulations.html');
+const AUDIO_BYTES_PER_SEC = 48000 * 2 * 2;
 
-let ui = null, page = null, ff = null, blocker = null;
+let ui = null, page = null, pl = null, blocker = null;
 let running = false, stopping = false, mode = 'live', cfgNow = null, job = null, liveInfo = null;
-let lastChunk = 0, gotFirst = false, downSince = 0, lastPct = -1;
-let capTimer = null, previewTimer = null, copyDisabled = false, usedCopy = false, ffStart = 0, bytesIn = 0, everChunk = false;
-let watchdog = null, restartTimer = null, endTimer = null, switchTimer = null, viewerTimer = null, chatTimer = null;
+let latestImage = null, latestBuf = null, frameDirty = false, lastSize = null, firstPaint = false;
+let downSince = 0, lastPct = -1, wdFrames = -1, wdStale = 0;
+let firstPaintTimer = null, previewTimer = null, watchdog = null, restartTimer = null;
+let endTimer = null, switchTimer = null, viewerTimer = null, chatTimer = null, clickTimer = null;
 let playlist = [], playIdx = 0;
 
 const DEFAULTS = {
   key: '', res: '720', fps: 30, bitrate: 4500, autostart: false, files: [], hours: 8, switchMin: 30,
-  mode: 'manual', capture: 'fast', privacy: 'public', makePublic: true,
+  clickPage: true, clickDelay: 0.5,
+  mode: 'manual', privacy: 'public', makePublic: true,
   postMsg: '👋 Welcome! Sit back, relax and enjoy. Like and subscribe if you enjoy it 💙',
   videoMinutes: 8, shortSeconds: 30, upload: true, uploadPrivacy: 'public',
   clientId: '', clientSecret: ''
@@ -62,18 +63,114 @@ function explain(e) {
 
 function currentFile() { return playlist.length ? playlist[playIdx % playlist.length] : DEFAULT_PAGE; }
 
-function teardown() {
-  clearInterval(watchdog);
+/* ---------------- page (what viewers see) ---------------- */
+function getFrame() {
+  if (!latestImage) return null;
+  if (frameDirty) { latestBuf = latestImage.toBitmap(); frameDirty = false; }
+  return latestBuf;
+}
+
+function destroyPage() {
   clearInterval(previewTimer);
-  clearTimeout(capTimer);
+  clearTimeout(firstPaintTimer);
+  clearTimeout(clickTimer);
   if (page && !page.isDestroyed()) page.destroy();
   page = null;
-  if (ff) {
-    const p = ff;
-    ff = null;
-    try { p.stdin.end(); } catch {}
-    setTimeout(() => { try { p.kill(); } catch {} }, 1500);
+  latestImage = null; latestBuf = null; frameDirty = false; firstPaint = false;
+}
+
+function onPageLoaded() {
+  if (!page || page.isDestroyed()) return;
+  page.webContents.send('unlock');
+  clearTimeout(clickTimer);
+  if (cfgNow && cfgNow.clickPage !== false) {
+    clickTimer = setTimeout(() => {
+      if (!page || page.isDestroyed()) return;
+      const x = Math.round(job.w / 2), y = Math.round(job.h / 2);
+      try {
+        page.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+        page.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+        page.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+      } catch {}
+    }, Math.max(0, Number(cfgNow.clickDelay) || 0) * 1000);
   }
+}
+
+function createPage() {
+  const { w, h, fps } = job;
+  page = new BrowserWindow({
+    width: w, height: h, show: false, useContentSize: true,
+    webPreferences: {
+      offscreen: true,
+      preload: path.join(__dirname, 'page-preload.js'),
+      contextIsolation: false, nodeIntegration: false, sandbox: false, backgroundThrottling: false
+    }
+  });
+  page.webContents.setFrameRate(fps);
+  page.webContents.on('render-process-gone', () => failOrRestart('Page crashed'));
+  page.webContents.on('did-finish-load', onPageLoaded);
+  page.webContents.on('did-fail-load', (e, code, desc) => log('Page failed to load: ' + desc));
+  page.webContents.on('paint', (e, dirty, image) => {
+    latestImage = image;
+    frameDirty = true;
+    if (!firstPaint) {
+      firstPaint = true;
+      clearTimeout(firstPaintTimer);
+      lastSize = image.getSize();
+      log('First picture from the page (' + lastSize.width + 'x' + lastSize.height + ').');
+      if (running && !stopping) startPipeline();
+    }
+  });
+  const file = currentFile();
+  log('Page: ' + file);
+  send('now-playing', path.basename(file));
+  page.loadFile(file);
+  firstPaintTimer = setTimeout(() => failOrRestart('The page did not draw anything within 20 seconds'), 20000);
+  previewTimer = setInterval(() => {
+    if (!latestImage) return;
+    try { send('preview', latestImage.resize({ width: 320 }).toDataURL()); } catch {}
+  }, 2000);
+}
+
+/* ---------------- encoder pipeline (sends to YouTube / file) ---------------- */
+function startPipeline() {
+  if (!lastSize || pl) return;
+  const p = new Pipeline({
+    ffmpegPath, srcW: lastSize.width, srcH: lastSize.height,
+    outW: job.w, outH: job.h, fps: job.fps, bitrate: job.br,
+    liveLike: mode === 'live' || mode === 'check', outArgs: job.outArgs,
+    getFrame, onLog: log,
+    onClose: code => { if (pl !== p) return; handlePipelineClosed(code); }
+  });
+  pl = p;
+  log(mode === 'live' ? 'Connecting to YouTube...' : job.outPath ? 'Recording to ' + job.outPath : 'Checking setup...');
+  p.start();
+  wdFrames = -1; wdStale = 0;
+  setTimeout(() => { if (pl === p && !p.closed && p.stats.frames > 0) markRunning(); }, 3000);
+}
+
+function markRunning() {
+  downSince = 0;
+  status(mode === 'live' ? 'live' : mode === 'check' ? 'checking' : 'recording');
+  if (mode === 'live') {
+    log('Sending video to YouTube.');
+    if (liveInfo && !liveInfo.started) { liveInfo.started = true; startLiveInfo(); }
+  } else if (mode === 'video') {
+    const j = job;
+    setTimeout(() => { if (job === j) { try { j.thumb = grabThumb(); } catch {} } }, 10000);
+  }
+}
+
+function stopPipeline() {
+  const p = pl;
+  pl = null;
+  clearInterval(watchdog);
+  if (p) p.stop();
+}
+
+function handlePipelineClosed(code) {
+  if (mode === 'live') scheduleRestart('Stream stopped (ffmpeg code ' + code + ')');
+  else fileJobEnded(code);
 }
 
 function scheduleRestart(reason) {
@@ -87,34 +184,38 @@ function scheduleRestart(reason) {
   }
   log(reason + ' - retrying in 5 seconds...');
   status('starting');
-  teardown();
+  stopPipeline(); // the page keeps running, only the connection restarts
   clearTimeout(restartTimer);
   restartTimer = setTimeout(() => { if (running && !stopping) startPipeline(); }, 5000);
 }
 
 // Live: reconnect and carry on. File jobs: cancel (a half recording is no use).
 function failOrRestart(reason) {
-  if (!everChunk && cfgNow && cfgNow.capture !== 'compat') {
-    cfgNow = { ...cfgNow, capture: 'compat' };
-    log('Fast capture produced no video. Switching to Compatible capture.');
-  }
-  if (mode === 'live') return scheduleRestart(reason);
   if (!running || stopping) return;
+  if (mode === 'live') return scheduleRestart(reason);
   log(reason + ' - recording cancelled.');
   stopping = true;
   finish();
 }
 
+// Playlist: just load the next page. The stream stays connected, so viewers see no break.
 function switchPage() {
-  if (!running || stopping || mode !== 'live' || playlist.length < 2) return;
+  if (!running || stopping || mode !== 'live' || playlist.length < 2 || !page) return;
   playIdx = (playIdx + 1) % playlist.length;
-  log('Switching to: ' + path.basename(currentFile()));
-  status('starting');
-  teardown();
-  clearTimeout(restartTimer);
-  restartTimer = setTimeout(() => { if (running && !stopping) startPipeline(); }, 800);
+  const file = currentFile();
+  log('Switching to: ' + path.basename(file));
+  send('now-playing', path.basename(file));
+  page.loadFile(file);
 }
 
+function grabThumb() {
+  if (!latestImage) return null;
+  const s = latestImage.getSize();
+  const img = s.width >= s.height ? latestImage.resize({ width: 1280, height: 720 }) : latestImage;
+  return img.toJPEG(90);
+}
+
+/* ---------------- ending ---------------- */
 async function endLiveOnYouTube(info, makePublic) {
   log('Ending the live on YouTube...');
   try {
@@ -134,7 +235,8 @@ function finish() {
   clearInterval(switchTimer);
   clearInterval(viewerTimer);
   clearTimeout(chatTimer);
-  teardown();
+  stopPipeline();
+  destroyPage();
   if (blocker !== null) { powerSaveBlocker.stop(blocker); blocker = null; }
   send('timer', null);
   send('preview', '');
@@ -142,14 +244,7 @@ function finish() {
   if (info && cfgNow) endLiveOnYouTube(info, !!cfgNow.makePublic);
 }
 
-async function grabThumb() {
-  if (!page || page.isDestroyed()) return null;
-  const img = await page.webContents.capturePage();
-  const s = img.getSize();
-  const out = s.width >= s.height ? img.resize({ width: 1280, height: 720 }) : img;
-  return out.toJPEG(90);
-}
-
+/* ---------------- YouTube extras while live ---------------- */
 function startLiveInfo() {
   const info = liveInfo;
   if (!info) return;
@@ -197,7 +292,7 @@ function startLiveInfo() {
   setTimeout(async () => {
     if (liveInfo !== info) return;
     try {
-      const jpg = await grabThumb();
+      const jpg = grabThumb();
       if (jpg) { await yt.setThumbnail(info.broadcastId, jpg); log('Thumbnail set from a screenshot of the stream.'); }
     } catch (err) { log('Thumbnail: ' + explain(err)); }
   }, 20000);
@@ -233,10 +328,14 @@ async function uploadJob(j) {
 
 function fileJobEnded(code) {
   const j = job;
+  const st = pl ? pl.stats : { frames: 0, dropped: 0, audioReal: 0, audioPad: 0 };
   if (j.kind === 'check') {
-    log(code === 0
-      ? '✅ Check passed: page capture and ffmpeg work (' + Math.round(bytesIn / 1024) + ' KB of video in 6 s, ' + (usedCopy ? 'Fast' : 'Compatible') + ' mode). You can Go Live.'
-      : '❌ Check failed (ffmpeg code ' + code + '). Read the lines above. Tip: set Capture mode to Compatible and check again.');
+    const realSec = (st.audioReal / AUDIO_BYTES_PER_SEC).toFixed(1);
+    log('Check numbers: ' + st.frames + ' frames sent (' + st.dropped + ' skipped because ffmpeg was too slow), page sound captured for ' + realSec + ' s.');
+    if (code !== 0) log('❌ Check failed (ffmpeg code ' + code + '). Read the lines above.');
+    else if (st.frames < 6 * j.fps * 0.8) log('⚠ Check finished, but the page sent too few frames. Try 720p / 30 fps, or a lighter page.');
+    else if (st.audioReal < AUDIO_BYTES_PER_SEC * 0.3) log('⚠ Video works, but the page made no sound. If it should have sound, raise "Click delay" or turn on "Click the page once".');
+    else log('✅ Check passed: picture and sound both work. You can Go Live.');
     finish();
     return;
   }
@@ -246,131 +345,10 @@ function fileJobEnded(code) {
   if (ok && j.upload) uploadJob(j);
 }
 
-function spawnFfmpeg(info) {
-  const { w, h, fps, br, outArgs } = job;
-  const liveLike = mode === 'live' || mode === 'check';
-  const copy = info.codec === 'h264' && liveLike && cfgNow.capture !== 'compat' && !copyDisabled;
-  usedCopy = copy;
-  ffStart = Date.now();
-  const video = copy ? ['-c:v', 'copy'] : [
-    '-vf', 'scale=' + w + ':' + h + ':force_original_aspect_ratio=decrease,pad=' + w + ':' + h + ':(ow-iw)/2:(oh-ih)/2,format=yuv420p',
-    '-r', String(fps),
-    '-c:v', 'libx264', '-preset', 'veryfast', ...(liveLike ? ['-tune', 'zerolatency'] : []),
-    '-b:v', br + 'k', '-maxrate', br + 'k', '-bufsize', (br * 2) + 'k',
-    '-g', String(fps * 2), '-keyint_min', String(fps * 2), '-sc_threshold', '0'
-  ];
-  const args = [
-    '-hide_banner', '-loglevel', 'warning',
-    '-fflags', '+genpts', '-probesize', '1000000', '-analyzeduration', '500000',
-    '-i', 'pipe:0',
-    ...video,
-    '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
-    '-af', 'aresample=async=1:first_pts=0',
-    ...outArgs
-  ];
-  log('Encoder: ' + (copy ? 'FAST (video copied, no re-encode)' : 'COMPATIBLE (re-encoding video)'));
-
-  const proc = spawn(ffmpegPath, args, { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
-  ff = proc;
-  proc.stdin.on('error', () => {});
-  proc.stderr.on('data', d => {
-    const t = d.toString().trim();
-    if (t) log('ffmpeg: ' + t.split('\n').slice(-4).join(' | '));
-  });
-  proc.on('error', e => log('Could not start ffmpeg: ' + e.message));
-  proc.on('close', code => {
-    if (ff !== proc) return;
-    if (usedCopy && code !== 0 && Date.now() - ffStart < 20000) {
-      copyDisabled = true;
-      log('Fast mode did not work (ffmpeg code ' + code + '). Switching to Compatible encoding and retrying...');
-      teardown();
-      clearTimeout(restartTimer);
-      restartTimer = setTimeout(() => { if (running && !stopping) startPipeline(); }, 500);
-      return;
-    }
-    if (mode === 'live') scheduleRestart('Stream stopped (code ' + code + ')');
-    else fileJobEnded(code);
-  });
-}
-
-function startPipeline() {
-  const { w, h, fps, br } = job;
-  const compat = cfgNow.capture === 'compat';
-  gotFirst = false;
-  lastChunk = Date.now();
-  bytesIn = 0;
-  usedCopy = false;
-  log(mode === 'live' ? 'Starting capture (' + (compat ? 'Compatible' : 'Fast GPU') + ', ' + w + 'x' + h + ' @ ' + fps + ' fps)...'
-    : job.outPath ? 'Recording to ' + job.outPath : 'Checking setup...');
-
-  const prefs = {
-    preload: path.join(__dirname, 'page-preload.js'),
-    contextIsolation: false, nodeIntegration: false, sandbox: false, backgroundThrottling: false
-  };
-  if (compat) {
-    page = new BrowserWindow({ width: w, height: h, show: false, useContentSize: true, webPreferences: { ...prefs, offscreen: true } });
-    page.webContents.setFrameRate(fps);
-  } else {
-    // A real GPU-accelerated window parked far off-screen: fastest way to render and capture.
-    page = new BrowserWindow({
-      width: w, height: h, x: -20000, y: -20000, useContentSize: true,
-      frame: false, skipTaskbar: true, focusable: false, resizable: false, show: false,
-      paintWhenInitiallyHidden: true, webPreferences: prefs
-    });
-    page.showInactive();
-  }
-  page.webContents.on('render-process-gone', () => failOrRestart('Page crashed'));
-
-  const file = currentFile();
-  log('Page: ' + file);
-  send('now-playing', path.basename(file));
-  page.loadFile(file);
-  page.webContents.once('did-finish-load', () => {
-    if (!page || page.isDestroyed()) return;
-    const wantCopy = !compat && !copyDisabled && (mode === 'live' || mode === 'check');
-    page.webContents.send('start-capture', { fps, codec: wantCopy ? 'h264' : 'vp8', bpsCopy: br * 1000, bpsVp8: br * 2000 });
-  });
-
-  clearTimeout(capTimer);
-  capTimer = setTimeout(() => failOrRestart('The page did not start capturing within 20 seconds'), 20000);
-
-  clearInterval(previewTimer);
-  previewTimer = setInterval(async () => {
-    if (!page || page.isDestroyed()) return;
-    try { const img = await page.webContents.capturePage(); send('preview', img.resize({ width: 320 }).toDataURL()); } catch {}
-  }, 2000);
-
-  clearInterval(watchdog);
-  watchdog = setInterval(() => {
-    if (running && !stopping && Date.now() - lastChunk > 25000) failOrRestart('No video data for 25 seconds');
-  }, 5000);
-}
-
-ipcMain.on('cap-ready', (e, info) => {
-  if (!page || page.isDestroyed() || e.sender !== page.webContents) return;
-  clearTimeout(capTimer);
-  log('Capture ready: ' + info.codec + ', page canvas ' + info.w + 'x' + info.h);
-  spawnFfmpeg(info);
-  page.webContents.send('cap-go');
-});
-
-ipcMain.on('chunk', (e, data) => {
-  if (!page || page.isDestroyed() || e.sender !== page.webContents || !ff) return;
-  lastChunk = Date.now();
-  bytesIn += data.length;
-  if (!gotFirst) {
-    gotFirst = true;
-    everChunk = true;
-    downSince = 0;
-    status(mode === 'live' ? 'live' : mode === 'check' ? 'checking' : 'recording');
-    log(mode === 'live' ? 'Sending video to YouTube.' : mode === 'check' ? 'Capturing 6 seconds...' : 'Recording...');
-    if (mode === 'live' && liveInfo && !liveInfo.started) { liveInfo.started = true; startLiveInfo(); }
-    if (mode === 'video') {
-      const j = job;
-      setTimeout(async () => { try { if (job === j) j.thumb = await grabThumb(); } catch {} }, 10000);
-    }
-  }
-  if (ff.stdin.writable) ff.stdin.write(Buffer.from(data));
+/* ---------------- messages from the window ---------------- */
+ipcMain.on('audio', (e, ab) => {
+  if (!page || page.isDestroyed() || e.sender !== page.webContents || !pl) return;
+  pl.pushAudio(Buffer.from(ab));
 });
 ipcMain.on('cap-log', (e, m) => {
   if (page && !page.isDestroyed() && e.sender === page.webContents) log('Page: ' + m);
@@ -436,8 +414,6 @@ ipcMain.on('start', async (e, cfg, kind) => {
   else playlist = (cfg.files || []).filter(exists);
   if ((cfg.files || []).length && !playlist.length) log('Chosen files not found - using the built-in page.');
   playIdx = 0;
-  copyDisabled = false;
-  everChunk = false;
 
   saveSettings(cfg);
   cfgNow = cfg;
@@ -503,14 +479,22 @@ ipcMain.on('start', async (e, cfg, kind) => {
     }, ms);
     const every = Number(cfg.switchMin) || 30;
     if (playlist.length > 1) {
-      log('Playlist: ' + playlist.length + ' pages, switching every ' + every + ' minute(s).');
+      log('Playlist: ' + playlist.length + ' pages, switching every ' + every + ' minute(s) with no break in the stream.');
       switchTimer = setInterval(switchPage, every * 60000);
     }
+    clearInterval(watchdog);
+    watchdog = setInterval(() => {
+      if (!running || stopping || !pl) return;
+      if (pl.stats.frames === wdFrames) wdStale++; else { wdStale = 0; wdFrames = pl.stats.frames; }
+      if (wdStale >= 5) { wdStale = 0; failOrRestart('No video data for 25 seconds'); }
+    }, 5000);
   } else {
     send('timer', Date.now() + secs * 1000);
-    log(kind === 'check' ? 'CHECK: capturing 6 seconds to test the page, audio and ffmpeg.' : kind === 'test' ? 'TEST: recording 30 seconds.' : 'Recording a ' + (kind === 'short' ? 'Short' : 'video') + ' of ' + secs + ' seconds (real time).');
+    log(kind === 'check' ? 'CHECK: capturing 6 seconds to test the page, picture, sound and ffmpeg.'
+      : kind === 'test' ? 'TEST: recording 30 seconds.'
+      : 'Recording a ' + (kind === 'short' ? 'Short' : 'video') + ' of ' + secs + ' seconds (real time).');
   }
-  startPipeline();
+  createPage();
 });
 
 ipcMain.on('stop', () => {
@@ -522,6 +506,7 @@ ipcMain.on('stop', () => {
 
 app.whenReady().then(() => {
   yt.loadTokens();
+  try { if (fs.existsSync(logPath()) && fs.statSync(logPath()).size > 2000000) fs.unlinkSync(logPath()); } catch {}
   ui = new BrowserWindow({
     width: 640, height: 940, title: 'Satisfying Streamer', autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'ui-preload.js'), contextIsolation: true }
@@ -533,7 +518,6 @@ app.whenReady().then(() => {
       const r = spawnSync(ffmpegPath, ['-version'], { timeout: 8000, windowsHide: true });
       log('ffmpeg: ' + (r.stdout && r.stdout.length ? r.stdout.toString().split('\n')[0] : 'CANNOT RUN (' + ((r.error && r.error.message) || 'blocked?') + ') at ' + ffmpegPath));
     } catch (err) { log('ffmpeg check failed: ' + err.message); }
-    try { const g = app.getGPUFeatureStatus(); log('GPU: compositing=' + g.gpu_compositing + ', canvas=' + g['2d_canvas'] + ', video_encode=' + g.video_encode); } catch {}
     const s = loadSettings();
     if (s.autostart && (s.key || s.mode === 'auto')) {
       log('Auto-start is on.');
