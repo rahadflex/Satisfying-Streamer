@@ -44,7 +44,9 @@
 <div id="switchRow" class="row hide">
   <div><label>Switch to the next page every (minutes)</label><input type="number" id="switchMin" value="30" min="1"></div>
 </div>
-<div class="small hide" id="switchNote">Each switch makes a short reconnect (a few seconds) on YouTube.</div>
+<div class="small hide" id="switchNote">The stream stays connected while pages change, so viewers see no break.</div>
+<div class="chk"><input type="checkbox" id="clickpage" checked><span>Click the page once after it loads (starts the sound on pages that wait for a click)</span></div>
+<div class="row"><div><label>Click delay (seconds after the page loads)</label><input type="number" id="clickdelay" value="0.5" min="0" step="0.5"></div></div>
 
 <h2>2. YouTube account</h2>
 <details>
@@ -73,7 +75,6 @@
   <div><label>Live privacy</label><select id="privacy"><option value="public">Public</option><option value="unlisted">Unlisted</option><option value="private">Private</option></select></div>
 </div>
 <div class="row">
-  <div><label>Capture mode</label><select id="capture"><option value="fast">Fast (GPU, low CPU - recommended)</option><option value="compat">Compatible (slower, safest)</option></select></div>
   <div><label>Frames per second</label><select id="fps"><option value="30">30 fps</option><option value="60">60 fps (strong PC)</option></select></div>
 </div>
 <div id="keyRow"><label>YouTube stream key</label>
@@ -116,7 +117,7 @@
 </div>
 
 <h2>5. Make a video or a Short</h2>
-<div class="small">Records the highlighted page in real time and saves an MP4 in Videos\Satisfying Streamer.</div>
+<div class="small">Records the whole page (scoreboard and all) in real time and saves an MP4 in Videos\Satisfying Streamer.</div>
 <div class="row">
   <div><label>Video length (minutes)</label><input type="number" id="vmin" value="8" min="0.5" step="0.5"></div>
   <div><label>Short length (seconds, max 180)</label><input type="number" id="ssec" value="30" min="5" max="180"></div>
@@ -267,7 +268,7 @@ $('smode').onchange = updateMode;
 const cfg = () => ({
   key: $('key').value, res: $('res').value, fps: 30, bitrate: +$('bitrate').value || 4500,
   autostart: $('auto').checked, files, hours: +$('hours').value, switchMin: +$('switchMin').value || 30,
-  mode: $('smode').value, capture: $('capture').value, fps: +$('fps').value || 30, privacy: $('privacy').value, makePublic: $('pub').checked, postMsg: $('postmsg').value,
+  mode: $('smode').value, fps: +$('fps').value || 30, clickPage: $('clickpage').checked, clickDelay: +$('clickdelay').value || 0, privacy: $('privacy').value, makePublic: $('pub').checked, postMsg: $('postmsg').value,
   videoMinutes: +$('vmin').value, shortSeconds: +$('ssec').value,
   upload: $('upload').checked, uploadPrivacy: $('uprivacy').value,
   clientId: $('cid').value, clientSecret: $('csec').value,
@@ -276,7 +277,7 @@ const cfg = () => ({
 api.getSettings().then(s => {
   $('key').value = s.key; $('res').value = s.res; $('bitrate').value = s.bitrate;
   $('auto').checked = s.autostart; $('hours').value = s.hours; $('switchMin').value = s.switchMin;
-  $('smode').value = s.mode; $('capture').value = s.capture; $('fps').value = String(s.fps); $('privacy').value = s.privacy; $('pub').checked = s.makePublic;
+  $('smode').value = s.mode; $('fps').value = String(s.fps); $('clickpage').checked = s.clickPage; $('clickdelay').value = s.clickDelay; $('privacy').value = s.privacy; $('pub').checked = s.makePublic;
   $('postmsg').value = s.postMsg; $('vmin').value = s.videoMinutes; $('ssec').value = s.shortSeconds;
   $('upload').checked = s.upload; $('uprivacy').value = s.uploadPrivacy;
   $('cid').value = s.clientId; $('csec').value = s.clientSecret;
