@@ -9,7 +9,10 @@ const BYTES_PER_SEC = SR * CH * 2; // s16le stereo
 class Pipeline {
   constructor(o) {
     Object.assign(this, o); // ffmpegPath srcW srcH outW outH fps bitrate liveLike outArgs getFrame onLog onClose
-    this.stats = { frames: 0, dropped: 0, audioReal: 0, audioPad: 0 };
+    this.stats = { frames: 0, dropped: 0, audioReal: 0, audioPad: 0, voiceFrames: 0 };
+    this.voiceQ = []; this.vCur = null; this.vPos = 0; this.duckGain = 1;
+    if (this.duck === undefined) this.duck = 0.35;           // page sound level while the voice talks
+    if (this.voiceGain === undefined) this.voiceGain = 1;
     this.closed = false;
     this.sent = 0;
   }
@@ -80,13 +83,47 @@ class Pipeline {
 
   _expected() { return Math.floor((Date.now() - this.audioStart) * BYTES_PER_SEC / 1000 / 4) * 4; }
 
+  // ---- voice commentary: mixed into the outgoing sound; page sound dips while it talks ----
+  speak(int16) { if (!this.closed) this.voiceQ.push(int16); }          // 48 kHz stereo Int16
+  voiceRemainingFrames() {
+    let n = this.vCur ? (this.vCur.length - this.vPos) / 2 : 0;
+    for (const a of this.voiceQ) n += a.length / 2;
+    return n;
+  }
+  _mix(buf) {
+    if (!this.vCur && !this.voiceQ.length && this.duckGain >= 0.9999) return;   // nothing to do
+    if (buf.byteOffset % 2) return;
+    const view = new Int16Array(buf.buffer, buf.byteOffset, buf.length >> 1);
+    const frames = view.length >> 1;
+    const k = 1 / (SR * 0.03);                                                  // ~30 ms fade, no clicks
+    let g = this.duckGain;
+    for (let f = 0; f < frames; f++) {
+      if (!this.vCur && this.voiceQ.length) { this.vCur = this.voiceQ.shift(); this.vPos = 0; }
+      const target = this.vCur ? this.duck : 1;
+      g = g < target ? Math.min(target, g + k) : Math.max(target, g - k);
+      let l = view[2 * f] * g, r = view[2 * f + 1] * g;
+      if (this.vCur) {
+        l += this.vCur[this.vPos] * this.voiceGain;
+        r += this.vCur[this.vPos + 1] * this.voiceGain;
+        this.vPos += 2;
+        this.stats.voiceFrames++;
+        if (this.vPos >= this.vCur.length) this.vCur = null;
+      }
+      view[2 * f] = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
+      view[2 * f + 1] = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+    }
+    this.duckGain = g;
+  }
+
   // Keeps the audio flowing in real time: silence fills any gap (page loading, no sound, etc.).
   _pad() {
     if (!this.sock || this.sock.destroyed) return;
     const deficit = this._expected() - this.sent;
     if (deficit > BYTES_PER_SEC * 0.06) {
       const n = Math.min(deficit, BYTES_PER_SEC) & ~3;
-      this.sock.write(Buffer.alloc(n));
+      const silence = Buffer.alloc(n);
+      this._mix(silence);
+      this.sock.write(silence);
       this.sent += n;
       this.stats.audioPad += n;
     }
@@ -96,6 +133,7 @@ class Pipeline {
     if (this.closed || !this.sock || this.sock.destroyed) return;
     if (this.sent - this._expected() > BYTES_PER_SEC * 0.25) return; // already ahead: drop, never build delay
     if (this.sock.writableLength > BYTES_PER_SEC * 2) return;
+    this._mix(buf);
     this.sock.write(buf);
     this.sent += buf.length;
     this.stats.audioReal += buf.length;
