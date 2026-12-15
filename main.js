@@ -4,6 +4,9 @@ const fs = require('fs');
 const { spawnSync } = require('child_process');
 const yt = require('./youtube');
 const { Pipeline } = require('./pipeline');
+const { Commentator } = require('./commentary');
+const eleven = require('./eleven');
+const voices = require('./voices');
 
 let ffmpegPath = require('ffmpeg-static');
 ffmpegPath = ffmpegPath.replace('app.asar', 'app.asar.unpacked');
@@ -23,6 +26,9 @@ let downSince = 0, lastPct = -1, wdFrames = -1, wdStale = 0;
 let firstPaintTimer = null, previewTimer = null, watchdog = null, restartTimer = null;
 let endTimer = null, switchTimer = null, viewerTimer = null, chatTimer = null, clickTimer = null;
 let playlist = [], playIdx = 0;
+let commentator = null;
+const voiceCache = new Map();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 const DEFAULTS = {
   key: '', res: '720', fps: 30, bitrate: 4500, autostart: false, files: [], hours: 8, switchMin: 30,
@@ -30,15 +36,20 @@ const DEFAULTS = {
   mode: 'manual', privacy: 'public', makePublic: true,
   postMsg: '👋 Welcome! Sit back, relax and enjoy. Like and subscribe if you enjoy it 💙',
   videoMinutes: 8, shortSeconds: 30, upload: true, uploadPrivacy: 'public',
-  clientId: '', clientSecret: ''
+  clientId: '', clientSecret: '',
+  commentary: { enabled: false, engine: 'windows', windowsVoice: '', speed: 'normal', piperExe: '', piperModel: '', apiKey: '', voiceId: '', model: 'eleven_flash_v2_5', volume: 100, duck: 35, minGap: 6, maxPerMin: 4, maxChars: 60000, rules: [] }
 };
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 function loadSettings() {
   try {
-    const s = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) };
+    const raw = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
+    const s = { ...DEFAULTS, ...raw };
     if (s.file && !s.files.length) s.files = [s.file];
+    const sc = raw.commentary || {};
+    s.commentary = { ...DEFAULTS.commentary, ...sc };
+    if (!sc.engine) s.commentary.engine = sc.apiKey ? 'eleven' : 'windows';   // settings saved before engines existed
     return s;
-  } catch { return { ...DEFAULTS }; }
+  } catch { return { ...DEFAULTS, commentary: { ...DEFAULTS.commentary } }; }
 }
 function saveSettings(s) { try { const { meta, selectedFile, ...rest } = s; fs.writeFileSync(settingsFile(), JSON.stringify(rest)); } catch {} }
 
@@ -81,6 +92,7 @@ function destroyPage() {
 
 function onPageLoaded() {
   if (!page || page.isDestroyed()) return;
+  if (commentator) commentator.reset();
   page.webContents.send('unlock');
   clearTimeout(clickTimer);
   if (cfgNow && cfgNow.clickPage !== false) {
@@ -139,6 +151,8 @@ function startPipeline() {
     ffmpegPath, srcW: lastSize.width, srcH: lastSize.height,
     outW: job.w, outH: job.h, fps: job.fps, bitrate: job.br,
     liveLike: mode === 'live' || mode === 'check', outArgs: job.outArgs,
+    duck: (cfgNow.commentary && cfgNow.commentary.duck !== undefined && cfgNow.commentary.duck !== null && !isNaN(cfgNow.commentary.duck) ? Number(cfgNow.commentary.duck) : 35) / 100,
+    voiceGain: ((cfgNow.commentary && Number(cfgNow.commentary.volume)) || 100) / 100,
     getFrame, onLog: log,
     onClose: code => { if (pl !== p) return; handlePipelineClosed(code); }
   });
@@ -235,6 +249,7 @@ function finish() {
   clearInterval(switchTimer);
   clearInterval(viewerTimer);
   clearTimeout(chatTimer);
+  stopCommentary();
   stopPipeline();
   destroyPage();
   if (blocker !== null) { powerSaveBlocker.stop(blocker); blocker = null; }
@@ -336,6 +351,10 @@ function fileJobEnded(code) {
     else if (st.frames < 6 * j.fps * 0.8) log('⚠ Check finished, but the page sent too few frames. Try 720p / 30 fps, or a lighter page.');
     else if (st.audioReal < AUDIO_BYTES_PER_SEC * 0.3) log('⚠ Video works, but the page made no sound. If it should have sound, raise "Click delay" or turn on "Click the page once".');
     else log('✅ Check passed: picture and sound both work. You can Go Live.');
+    if (cfgNow && cfgNow.commentary && cfgNow.commentary.enabled) {
+      const vs = (st.voiceFrames / 48000).toFixed(1);
+      log(st.voiceFrames > 24000 ? '🎙 Voice commentary mixed in for ' + vs + ' s.' : '⚠ Commentary is on, but no voice was mixed in. Check the API key and voice (see the lines above).');
+    }
     finish();
     return;
   }
@@ -343,6 +362,61 @@ function fileJobEnded(code) {
   log(ok ? 'Video saved: ' + j.outPath : 'Recording failed (code ' + code + ').');
   finish();
   if (ok && j.upload) uploadJob(j);
+}
+
+/* ---------------- voice commentary ---------------- */
+function startCommentary(cfg, kind) {
+  const c = cfg.commentary;
+  if (!c || !c.enabled) return;
+  const engine = c.engine || 'eleven';
+  if (engine === 'eleven' && (!c.apiKey || !c.voiceId)) { log('Commentary is on, but the ElevenLabs API key or voice is missing - skipping it.'); return; }
+  if (engine === 'piper' && (!fs.existsSync(c.piperExe || '') || !fs.existsSync(c.piperModel || ''))) { log('Commentary is on, but piper.exe or the Piper voice file is missing - skipping it.'); return; }
+  if (!(c.rules || []).length && kind !== 'test' && kind !== 'check') log('Commentary is on, but there are no rules yet - add some in section 6.');
+  commentator = new Commentator({
+    rules: c.rules || [], minGap: Number(c.minGap) || 6, maxPerMin: Number(c.maxPerMin) || 4, maxChars: Number(c.maxChars) || 60000,
+    getReadings: readPage, speak: text => speakLine(c, text), onLog: m => log('Commentary: ' + m)
+  });
+  commentator.start();
+  log('Commentary on: ' + (engine === 'windows' ? 'Windows voice' : engine === 'piper' ? 'Piper' : 'ElevenLabs') + ', ' + (c.rules || []).length + ' rules.');
+  if (kind === 'test' || kind === 'check') setTimeout(() => { if (commentator) commentator.say('Commentary check. The voice is working.'); }, 2500);
+}
+
+function stopCommentary() {
+  if (!commentator) return;
+  log('Commentary used ' + commentator.chars + ' characters this run.');
+  commentator.stop();
+  commentator = null;
+}
+
+async function readPage() {
+  if (!page || page.isDestroyed() || !commentator) return [];
+  try { return await page.webContents.executeJavaScript(commentator.readerScript(), true); } catch { return []; }
+}
+
+function synthesize(c, text) {
+  if (c.engine === 'windows') return voices.windowsTts({ ffmpegPath, text, voice: c.windowsVoice, speed: c.speed });
+  if (c.engine === 'piper') return voices.piperTts({ ffmpegPath, piperExe: c.piperExe, model: c.piperModel, text, speed: c.speed });
+  return eleven.tts({ apiKey: c.apiKey, voiceId: c.voiceId, model: c.model, text });
+}
+const voiceKey = c => c.engine === 'windows' ? 'win|' + c.windowsVoice + '|' + c.speed
+  : c.engine === 'piper' ? 'piper|' + c.piperModel + '|' + c.speed : 'el|' + c.voiceId + '|' + c.model;
+
+async function speakLine(c, text) {
+  const key = voiceKey(c) + '|' + text;
+  let samples = voiceCache.get(key);
+  let billed = 0;                                   // repeated lines come from memory; free engines never bill
+  if (!samples) {
+    samples = await synthesize(c, text);
+    if (c.engine === 'eleven') billed = text.length;
+    voiceCache.set(key, samples);
+    if (voiceCache.size > 150) voiceCache.delete(voiceCache.keys().next().value);
+  }
+  if (!pl) throw new Error('the stream is not running right now');
+  pl.speak(samples);
+  log('Says: ' + text);
+  const t0 = Date.now();
+  while (pl && pl.voiceRemainingFrames() > 0 && Date.now() - t0 < samples.length / 96000 * 1000 + 3000) await sleep(100);
+  return billed;
 }
 
 /* ---------------- messages from the window ---------------- */
@@ -361,6 +435,24 @@ ipcMain.handle('pick-files', async () => {
     properties: ['openFile', 'multiSelections']
   });
   return r.canceled ? [] : r.filePaths;
+});
+ipcMain.handle('eleven-voices', async (e, apiKey) => {
+  try { return { ok: true, voices: await eleven.listVoices(String(apiKey || '').trim()) }; }
+  catch (err) { return { ok: false, error: err.message }; }
+});
+ipcMain.handle('voice-test', async (e, c) => {
+  try {
+    const s = await synthesize({ ...c, apiKey: String(c.apiKey || '').trim() }, 'Hello! This is your commentary voice.');
+    return { ok: true, wav: eleven.toWavBase64(s), seconds: +(s.length / 96000).toFixed(1) };
+  } catch (err) { return { ok: false, error: err.message }; }
+});
+ipcMain.handle('windows-voices', async () => {
+  try { return { ok: true, voices: await voices.windowsVoices() }; }
+  catch (err) { return { ok: false, error: err.message }; }
+});
+ipcMain.handle('pick-file', async (e, name, exts) => {
+  const r = await dialog.showOpenDialog(ui, { filters: [{ name, extensions: exts }], properties: ['openFile'] });
+  return r.canceled ? '' : r.filePaths[0];
 });
 ipcMain.on('show-log', () => shell.showItemInFolder(logPath()));
 ipcMain.on('open-studio', () => shell.openExternal('https://studio.youtube.com'));
@@ -494,6 +586,7 @@ ipcMain.on('start', async (e, cfg, kind) => {
       : kind === 'test' ? 'TEST: recording 30 seconds.'
       : 'Recording a ' + (kind === 'short' ? 'Short' : 'video') + ' of ' + secs + ' seconds (real time).');
   }
+  startCommentary(cfg, kind);
   createPage();
 });
 
